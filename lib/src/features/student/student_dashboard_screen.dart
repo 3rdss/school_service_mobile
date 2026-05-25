@@ -1,0 +1,1907 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
+
+import '../../services/api_client.dart';
+import '../../services/auth_session.dart';
+import 'student_feedback_screen.dart';
+import 'student_notifications_screen.dart';
+import 'student_qr_screen.dart';
+
+class StudentDashboardScreen extends StatefulWidget {
+  const StudentDashboardScreen({
+    super.key,
+    required this.session,
+    required this.onLogout,
+    this.apiClient = const ApiClient(),
+  });
+
+  final AuthSessionData session;
+  final VoidCallback onLogout;
+  final ApiClient apiClient;
+
+  @override
+  State<StudentDashboardScreen> createState() => _StudentDashboardScreenState();
+}
+
+class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
+  StudentDashboardData? _dashboard;
+  RouteDetailData? _routeDetail;
+  String? _errorMessage;
+  String? _routeDetailError;
+  String? _manualFallbackActionType;
+  int? _selectedBusId;
+  int? _manualPickupPointId;
+  bool _isLoading = true;
+  bool _isRefreshing = false;
+  bool _isLoadingRouteDetail = false;
+  String? _submittingActionType;
+  bool _isClearingWaitingState = false;
+  bool _waitingStatusPollInFlight = false;
+  Timer? _waitingStatusTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadInitialDashboard();
+    _waitingStatusTimer = Timer.periodic(
+      const Duration(seconds: 8),
+      (_) => _pollWaitingStatus(),
+    );
+  }
+
+  @override
+  void dispose() {
+    _waitingStatusTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<StudentDashboardData> _loadDashboard() async {
+    try {
+      final response = await widget.apiClient.get(
+        '/student/dashboard',
+        token: widget.session.token,
+      );
+
+      if (!response.isOk) {
+        throw StudentDashboardException(response.message);
+      }
+
+      return StudentDashboardData.fromJson(response.body);
+    } on StudentDashboardException {
+      rethrow;
+    } catch (_) {
+      throw const StudentDashboardException(
+        'Unable to reach the server. Please check the API connection.',
+      );
+    }
+  }
+
+  Future<RouteDetailData?> _loadRouteDetail(int busId) async {
+    final response = await widget.apiClient.get(
+      '/student/buses/$busId/route-detail',
+      token: widget.session.token,
+    );
+
+    if (!response.isOk) {
+      throw StudentDashboardException(response.message);
+    }
+
+    return RouteDetailData.fromJson(response.body);
+  }
+
+  Future<WaitingStatusData> _loadWaitingStatus() async {
+    final response = await widget.apiClient.get(
+      '/student/waiting-state/status',
+      token: widget.session.token,
+    );
+
+    if (!response.isOk) {
+      throw StudentDashboardException(response.message);
+    }
+
+    return WaitingStatusData.fromJson(response.body);
+  }
+
+  Future<void> _loadRouteDetailForSelectedBus() async {
+    final selectedBusId = _selectedBusId;
+    if (selectedBusId == null) {
+      setState(() {
+        _routeDetail = null;
+        _routeDetailError = null;
+        _isLoadingRouteDetail = false;
+      });
+      return;
+    }
+
+    setState(() {
+      _isLoadingRouteDetail = true;
+      _routeDetailError = null;
+      _routeDetail = null;
+      _manualFallbackActionType = null;
+      _manualPickupPointId = null;
+    });
+
+    try {
+      final routeDetail = await _loadRouteDetail(selectedBusId);
+      if (!mounted || _selectedBusId != selectedBusId) {
+        return;
+      }
+
+      setState(() {
+        _routeDetail = routeDetail;
+        _isLoadingRouteDetail = false;
+      });
+    } on StudentDashboardException catch (exception) {
+      if (!mounted || _selectedBusId != selectedBusId) {
+        return;
+      }
+
+      setState(() {
+        _routeDetailError = exception.message;
+        _isLoadingRouteDetail = false;
+      });
+    } catch (_) {
+      if (!mounted || _selectedBusId != selectedBusId) {
+        return;
+      }
+
+      setState(() {
+        _routeDetailError = 'Unable to load pickup points for this bus.';
+        _isLoadingRouteDetail = false;
+      });
+    }
+  }
+
+  Future<void> _applyWaitingStatus() async {
+    final dashboard = _dashboard;
+    if (dashboard == null) {
+      return;
+    }
+
+    final status = await _loadWaitingStatus();
+    if (!mounted) {
+      return;
+    }
+
+    final currentDashboard = _dashboard;
+    if (currentDashboard == null) {
+      return;
+    }
+
+    setState(() {
+      _dashboard = currentDashboard.copyWithWaitingStatus(status);
+    });
+  }
+
+  Future<void> _pollWaitingStatus() async {
+    final dashboard = _dashboard;
+    if (!mounted ||
+        dashboard == null ||
+        !dashboard.canUseActions ||
+        _waitingStatusPollInFlight) {
+      return;
+    }
+
+    _waitingStatusPollInFlight = true;
+
+    try {
+      final status = await _loadWaitingStatus();
+      if (!mounted) {
+        return;
+      }
+
+      final currentDashboard = _dashboard;
+      if (currentDashboard == null) {
+        return;
+      }
+
+      setState(() {
+        _dashboard = currentDashboard.copyWithWaitingStatus(status);
+      });
+    } catch (_) {
+      // Match the web dashboard: polling failures stay quiet and retry later.
+    } finally {
+      _waitingStatusPollInFlight = false;
+    }
+  }
+
+  Future<Position> _currentPosition() async {
+    final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    if (!serviceEnabled) {
+      throw const StudentDashboardException(
+        'Location services are disabled. Enable location before submitting this action.',
+      );
+    }
+
+    var permission = await Geolocator.checkPermission();
+    if (permission == LocationPermission.denied) {
+      permission = await Geolocator.requestPermission();
+    }
+
+    if (permission == LocationPermission.denied) {
+      throw const StudentDashboardException(
+        'Location permission is required for this action.',
+      );
+    }
+
+    if (permission == LocationPermission.deniedForever) {
+      throw const StudentDashboardException(
+        'Location permission is permanently denied. Enable it from app settings before using this action.',
+      );
+    }
+
+    return Geolocator.getCurrentPosition(
+      locationSettings: const LocationSettings(
+        accuracy: LocationAccuracy.high,
+        timeLimit: Duration(seconds: 10),
+      ),
+    );
+  }
+
+  Future<void> _submitWaitingAction(String actionType) async {
+    final selectedBusId = _selectedBusId;
+    if (selectedBusId == null) {
+      _showMessage('Select a bus before submitting this action.');
+      return;
+    }
+
+    setState(() {
+      _submittingActionType = actionType;
+      if (_manualFallbackActionType != actionType) {
+        _manualFallbackActionType = null;
+        _manualPickupPointId = null;
+      }
+    });
+
+    try {
+      final position = await _currentPosition();
+      final response = await widget.apiClient.post(
+        '/student/waiting-state',
+        token: widget.session.token,
+        body: {
+          'bus_id': selectedBusId,
+          'action_type': actionType,
+          'current_latitude': position.latitude,
+          'current_longitude': position.longitude,
+        },
+      );
+
+      if (response.isOk) {
+        setState(() {
+          _manualFallbackActionType = null;
+          _manualPickupPointId = null;
+        });
+        await _applyWaitingStatus();
+        _showMessage(_successMessage(response.body, actionType));
+        return;
+      }
+
+      if (response.body['manual_fallback_available'] == true &&
+          response.body['error_code'] == 'pickup_point_detection_failed') {
+        await _loadRouteDetailForSelectedBus();
+        if (!mounted) {
+          return;
+        }
+
+        setState(() {
+          _manualFallbackActionType = actionType;
+          _manualPickupPointId = null;
+        });
+        _showMessage(response.message);
+        return;
+      }
+
+      throw StudentDashboardException(response.message);
+    } on StudentDashboardException catch (exception) {
+      _showMessage(exception.message);
+    } catch (_) {
+      _showMessage('Unable to submit this action right now.');
+    } finally {
+      if (mounted) {
+        setState(() => _submittingActionType = null);
+      }
+    }
+  }
+
+  Future<void> _submitManualFallback(String actionType) async {
+    final selectedBusId = _selectedBusId;
+    final pickupPointId = _manualPickupPointId;
+    if (selectedBusId == null) {
+      _showMessage('Select a bus before submitting this action.');
+      return;
+    }
+    if (pickupPointId == null) {
+      _showMessage('Select a pickup point first.');
+      return;
+    }
+
+    setState(() => _submittingActionType = actionType);
+
+    try {
+      final position = await _currentPosition();
+      final response = await widget.apiClient.post(
+        '/student/waiting-state',
+        token: widget.session.token,
+        body: {
+          'bus_id': selectedBusId,
+          'pickup_point_id': pickupPointId,
+          'action_type': actionType,
+          'current_latitude': position.latitude,
+          'current_longitude': position.longitude,
+        },
+      );
+
+      if (!response.isOk) {
+        throw StudentDashboardException(response.message);
+      }
+
+      setState(() {
+        _manualFallbackActionType = null;
+        _manualPickupPointId = null;
+      });
+      await _applyWaitingStatus();
+      _showMessage(_successMessage(response.body, actionType));
+    } on StudentDashboardException catch (exception) {
+      _showMessage(exception.message);
+    } catch (_) {
+      _showMessage('Unable to submit the selected pickup point right now.');
+    } finally {
+      if (mounted) {
+        setState(() => _submittingActionType = null);
+      }
+    }
+  }
+
+  Future<void> _clearWaitingState() async {
+    if (_isClearingWaitingState) {
+      return;
+    }
+
+    setState(() => _isClearingWaitingState = true);
+
+    try {
+      final response = await widget.apiClient.post(
+        '/student/waiting-state/clear',
+        token: widget.session.token,
+      );
+
+      if (!response.isOk) {
+        throw StudentDashboardException(response.message);
+      }
+
+      setState(() {
+        _manualFallbackActionType = null;
+        _manualPickupPointId = null;
+      });
+      await _applyWaitingStatus();
+      _showMessage(response.message);
+    } on StudentDashboardException catch (exception) {
+      _showMessage(exception.message);
+    } catch (_) {
+      _showMessage('Unable to clear the current request right now.');
+    } finally {
+      if (mounted) {
+        setState(() => _isClearingWaitingState = false);
+      }
+    }
+  }
+
+  void _handleBusChanged(int? busId) {
+    if (busId == _selectedBusId) {
+      return;
+    }
+
+    if (busId == null) {
+      setState(() {
+        _selectedBusId = null;
+        _routeDetail = null;
+        _routeDetailError = null;
+        _manualFallbackActionType = null;
+        _manualPickupPointId = null;
+        _isLoadingRouteDetail = false;
+      });
+      return;
+    }
+
+    setState(() => _selectedBusId = busId);
+    _loadRouteDetailForSelectedBus();
+  }
+
+  void _openQrScreen() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => StudentQrScreen(session: widget.session),
+      ),
+    );
+  }
+
+  void _openFeedbackScreen() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => StudentFeedbackScreen(session: widget.session),
+      ),
+    );
+  }
+
+  void _openNotificationsScreen() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => StudentNotificationsScreen(session: widget.session),
+      ),
+    );
+  }
+
+  void _showMessage(String message) {
+    if (!mounted) {
+      return;
+    }
+
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  String _successMessage(Map<String, dynamic> body, String actionType) {
+    final message = body['message']?.toString();
+    final detected = _asMap(body['detected_pickup_point']);
+    final pickupName = detected['name']?.toString();
+
+    if (message != null && message.isNotEmpty) {
+      return pickupName == null || pickupName.isEmpty
+          ? message
+          : '$message Pickup point: $pickupName.';
+    }
+
+    return actionType == 'wait_request'
+        ? 'Wait request submitted successfully.'
+        : 'I\'m Here status submitted successfully.';
+  }
+
+  Future<void> _loadInitialDashboard() async {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final dashboard = await _loadDashboard();
+      if (!mounted) {
+        return;
+      }
+
+      setState(() {
+        _dashboard = dashboard;
+        _isLoading = false;
+      });
+    } on StudentDashboardException catch (exception) {
+      if (!mounted) {
+        return;
+      }
+
+      setState(() {
+        _errorMessage = exception.message;
+        _isLoading = false;
+      });
+    }
+  }
+
+  Future<void> _refresh() async {
+    if (_isRefreshing) {
+      return;
+    }
+
+    setState(() => _isRefreshing = true);
+
+    try {
+      final dashboard = await _loadDashboard();
+      if (!mounted) {
+        return;
+      }
+
+      setState(() {
+        _dashboard = dashboard;
+        if (!dashboard.availableBuses.any((bus) => bus.id == _selectedBusId)) {
+          _selectedBusId = null;
+          _routeDetail = null;
+          _routeDetailError = null;
+          _manualFallbackActionType = null;
+          _manualPickupPointId = null;
+        }
+        _errorMessage = null;
+      });
+      if (_selectedBusId != null) {
+        await _loadRouteDetailForSelectedBus();
+      }
+    } on StudentDashboardException catch (exception) {
+      if (!mounted) {
+        return;
+      }
+
+      if (_dashboard == null) {
+        setState(() => _errorMessage = exception.message);
+      } else {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(exception.message)));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isRefreshing = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Student Dashboard'),
+        actions: [
+          IconButton(
+            tooltip: 'Refresh',
+            onPressed: _isRefreshing ? null : _refresh,
+            icon: _isRefreshing
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh),
+          ),
+          IconButton(
+            tooltip: 'My QR',
+            onPressed: _openQrScreen,
+            icon: const Icon(Icons.qr_code_2),
+          ),
+          IconButton(
+            tooltip: 'Notifications',
+            onPressed: _openNotificationsScreen,
+            icon: const Icon(Icons.notifications_outlined),
+          ),
+          IconButton(
+            tooltip: 'Feedback',
+            onPressed: _openFeedbackScreen,
+            icon: const Icon(Icons.feedback_outlined),
+          ),
+          IconButton(
+            tooltip: 'Logout',
+            onPressed: widget.onLogout,
+            icon: const Icon(Icons.logout),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: Builder(
+          builder: (context) {
+            final dashboard = _dashboard;
+
+            if (_isLoading && dashboard == null) {
+              return const Center(child: CircularProgressIndicator());
+            }
+
+            if (dashboard == null) {
+              return _DashboardError(
+                message:
+                    _errorMessage ?? 'No student dashboard data was returned.',
+                onRetry: _loadInitialDashboard,
+              );
+            }
+
+            return Stack(
+              children: [
+                RefreshIndicator(
+                  onRefresh: _refresh,
+                  child: ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.all(20),
+                    children: [
+                      _StudentHeader(data: dashboard),
+                      const SizedBox(height: 16),
+                      _StatusCard(data: dashboard),
+                      const SizedBox(height: 16),
+                      _StudentProfileCard(student: dashboard.student),
+                      const SizedBox(height: 16),
+                      _WaitingStateCard(data: dashboard),
+                      if (dashboard.canUseActions) ...[
+                        const SizedBox(height: 16),
+                        _StudentActionCard(
+                          dashboard: dashboard,
+                          routeDetail: _routeDetail,
+                          selectedBusId: _selectedBusId,
+                          manualFallbackActionType: _manualFallbackActionType,
+                          manualPickupPointId: _manualPickupPointId,
+                          isLoadingRouteDetail: _isLoadingRouteDetail,
+                          routeDetailError: _routeDetailError,
+                          submittingActionType: _submittingActionType,
+                          isClearingWaitingState: _isClearingWaitingState,
+                          onBusChanged: _handleBusChanged,
+                          onSubmitAction: _submitWaitingAction,
+                          onSubmitManualFallback: _submitManualFallback,
+                          onClearWaitingState: _clearWaitingState,
+                          onManualPickupPointChanged: (pickupPointId) {
+                            setState(
+                              () => _manualPickupPointId = pickupPointId,
+                            );
+                          },
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+                      _NextScheduleCard(schedule: dashboard.nextSchedule),
+                      const SizedBox(height: 16),
+                      _LatestBoardingCard(boarding: dashboard.latestBoarding),
+                      const SizedBox(height: 16),
+                      _AvailableBusesCard(buses: dashboard.availableBuses),
+                      const SizedBox(height: 16),
+                      _SchedulesCard(schedules: dashboard.visibleSchedules),
+                      const SizedBox(height: 16),
+                      _AnnouncementsCard(
+                        announcements: dashboard.announcements,
+                      ),
+                    ],
+                  ),
+                ),
+                if (_isRefreshing)
+                  const Positioned(
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    child: LinearProgressIndicator(),
+                  ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class StudentDashboardData {
+  const StudentDashboardData({
+    required this.student,
+    required this.canUseActions,
+    required this.approvalStatus,
+    required this.currentStatus,
+    required this.statusMessage,
+    required this.activeWaitingState,
+    required this.latestClosedCannotWaitState,
+    required this.latestBoarding,
+    required this.availableBuses,
+    required this.visibleSchedules,
+    required this.nextSchedule,
+    required this.announcements,
+  });
+
+  final StudentSummary student;
+  final bool canUseActions;
+  final String approvalStatus;
+  final String currentStatus;
+  final String statusMessage;
+  final WaitingStateSummary? activeWaitingState;
+  final ClosedCannotWaitState? latestClosedCannotWaitState;
+  final BoardingSummary? latestBoarding;
+  final List<BusSummary> availableBuses;
+  final List<ScheduleSummary> visibleSchedules;
+  final ScheduleSummary? nextSchedule;
+  final List<AnnouncementSummary> announcements;
+
+  factory StudentDashboardData.fromJson(Map<String, dynamic> json) {
+    final dashboard = _asMap(json['dashboard']);
+
+    return StudentDashboardData(
+      student: StudentSummary.fromJson(_asMap(json['student'])),
+      canUseActions: dashboard['can_use_actions'] == true,
+      approvalStatus: _string(dashboard['approval_status'], 'unknown'),
+      currentStatus: _string(dashboard['current_status'], 'Unknown'),
+      statusMessage: _string(dashboard['status_message']),
+      activeWaitingState: _optionalMap(
+        json['active_waiting_state'],
+        WaitingStateSummary.fromJson,
+      ),
+      latestClosedCannotWaitState: _optionalMap(
+        json['latest_closed_cannot_wait_state'],
+        ClosedCannotWaitState.fromJson,
+      ),
+      latestBoarding: _optionalMap(
+        json['latest_boarding'],
+        BoardingSummary.fromJson,
+      ),
+      availableBuses: _listOf(json['available_buses'], BusSummary.fromJson),
+      visibleSchedules: _listOf(
+        json['visible_schedules'],
+        ScheduleSummary.fromJson,
+      ),
+      nextSchedule: _optionalMap(
+        json['next_schedule'],
+        ScheduleSummary.fromJson,
+      ),
+      announcements: _listOf(
+        json['announcements'],
+        AnnouncementSummary.fromJson,
+      ),
+    );
+  }
+
+  StudentDashboardData copyWithWaitingStatus(WaitingStatusData status) {
+    return StudentDashboardData(
+      student: student.copyWithWaitingStatus(
+        approvalStatus: status.approvalStatus,
+        isApproved: status.studentIsApproved,
+      ),
+      canUseActions: status.canUseActions,
+      approvalStatus: status.approvalStatus,
+      currentStatus: status.currentStatus,
+      statusMessage: status.statusMessage,
+      activeWaitingState: status.activeWaitingState,
+      latestClosedCannotWaitState: status.latestClosedCannotWaitState,
+      latestBoarding: latestBoarding,
+      availableBuses: availableBuses,
+      visibleSchedules: visibleSchedules,
+      nextSchedule: nextSchedule,
+      announcements: announcements,
+    );
+  }
+}
+
+class StudentSummary {
+  const StudentSummary({
+    required this.fullName,
+    required this.studentIdNumber,
+    required this.course,
+    required this.yearLevel,
+    required this.email,
+    required this.contactNumber,
+    required this.approvalStatus,
+    required this.isApproved,
+  });
+
+  final String fullName;
+  final String studentIdNumber;
+  final String course;
+  final String yearLevel;
+  final String email;
+  final String contactNumber;
+  final String approvalStatus;
+  final bool isApproved;
+
+  factory StudentSummary.fromJson(Map<String, dynamic> json) {
+    return StudentSummary(
+      fullName: _string(json['full_name'], 'Student'),
+      studentIdNumber: _string(json['student_id_number'], 'N/A'),
+      course: _string(json['course'], 'N/A'),
+      yearLevel: _string(json['year_level'], 'N/A'),
+      email: _string(json['email'], 'N/A'),
+      contactNumber: _string(json['contact_number'], 'N/A'),
+      approvalStatus: _string(json['approval_status'], 'unknown'),
+      isApproved: json['is_approved'] == true,
+    );
+  }
+
+  StudentSummary copyWithWaitingStatus({
+    required String approvalStatus,
+    required bool isApproved,
+  }) {
+    return StudentSummary(
+      fullName: fullName,
+      studentIdNumber: studentIdNumber,
+      course: course,
+      yearLevel: yearLevel,
+      email: email,
+      contactNumber: contactNumber,
+      approvalStatus: approvalStatus,
+      isApproved: isApproved,
+    );
+  }
+}
+
+class WaitingStateSummary {
+  const WaitingStateSummary({
+    required this.actionLabel,
+    required this.busName,
+    required this.pickupPointName,
+    required this.driverResponseLabel,
+    required this.requestedAt,
+  });
+
+  final String actionLabel;
+  final String busName;
+  final String pickupPointName;
+  final String driverResponseLabel;
+  final String requestedAt;
+
+  factory WaitingStateSummary.fromJson(Map<String, dynamic> json) {
+    final bus = _asMap(json['bus']);
+    final pickupPoint = _asMap(json['pickup_point']);
+
+    return WaitingStateSummary(
+      actionLabel: _string(json['action_label'], 'Active request'),
+      busName: _string(bus['bus_name'], 'No bus selected'),
+      pickupPointName: _string(
+        pickupPoint['pickup_point_name'],
+        'No pickup point selected',
+      ),
+      driverResponseLabel: _string(
+        json['driver_response_label'],
+        'No response yet',
+      ),
+      requestedAt: _string(json['requested_at'], 'N/A'),
+    );
+  }
+}
+
+class ClosedCannotWaitState {
+  const ClosedCannotWaitState({
+    required this.busName,
+    required this.pickupPointName,
+    required this.driverRespondedAt,
+  });
+
+  final String busName;
+  final String pickupPointName;
+  final String driverRespondedAt;
+
+  factory ClosedCannotWaitState.fromJson(Map<String, dynamic> json) {
+    return ClosedCannotWaitState(
+      busName: _string(json['bus_name'], 'N/A'),
+      pickupPointName: _string(json['pickup_point_name'], 'N/A'),
+      driverRespondedAt: _string(json['driver_responded_at'], 'N/A'),
+    );
+  }
+}
+
+class BoardingSummary {
+  const BoardingSummary({
+    required this.boardingStatus,
+    required this.boardedAtLabel,
+    required this.busName,
+    required this.routeName,
+    required this.pickupPointName,
+  });
+
+  final String boardingStatus;
+  final String boardedAtLabel;
+  final String busName;
+  final String routeName;
+  final String pickupPointName;
+
+  factory BoardingSummary.fromJson(Map<String, dynamic> json) {
+    return BoardingSummary(
+      boardingStatus: _string(json['boarding_status'], 'N/A'),
+      boardedAtLabel: _string(json['boarded_at_label'], 'N/A'),
+      busName: _string(json['bus_name'], 'N/A'),
+      routeName: _string(json['route_name'], 'N/A'),
+      pickupPointName: _string(json['pickup_point_name'], 'N/A'),
+    );
+  }
+}
+
+class BusSummary {
+  const BusSummary({
+    required this.id,
+    required this.busName,
+    required this.plateNumber,
+    required this.status,
+    required this.routeName,
+  });
+
+  final int id;
+  final String busName;
+  final String plateNumber;
+  final String status;
+  final String routeName;
+
+  factory BusSummary.fromJson(Map<String, dynamic> json) {
+    final route = _asMap(json['route']);
+
+    return BusSummary(
+      id: _int(json['id']),
+      busName: _string(json['bus_name'], 'Unnamed bus'),
+      plateNumber: _string(json['plate_number'], 'N/A'),
+      status: _string(json['status'], 'unknown'),
+      routeName: _string(route['route_name'], 'No route assigned'),
+    );
+  }
+}
+
+class ScheduleSummary {
+  const ScheduleSummary({
+    required this.scheduleName,
+    required this.tripDirectionLabel,
+    required this.departureTimeLabel,
+    required this.arrivalTimeLabel,
+    required this.days,
+    required this.routeName,
+    required this.departureLabel,
+  });
+
+  final String scheduleName;
+  final String tripDirectionLabel;
+  final String departureTimeLabel;
+  final String arrivalTimeLabel;
+  final List<String> days;
+  final String routeName;
+  final String departureLabel;
+
+  factory ScheduleSummary.fromJson(Map<String, dynamic> json) {
+    final route = _asMap(json['route']);
+
+    return ScheduleSummary(
+      scheduleName: _string(json['schedule_name'], 'Unnamed schedule'),
+      tripDirectionLabel: _string(
+        json['trip_direction_label'],
+        'Not specified',
+      ),
+      departureTimeLabel: _string(json['departure_time_label'], 'N/A'),
+      arrivalTimeLabel: _string(json['arrival_time_label'], 'N/A'),
+      days: _stringList(json['days']),
+      routeName: _string(route['route_name'], 'No route assigned'),
+      departureLabel: _string(json['departure_label']),
+    );
+  }
+}
+
+class AnnouncementSummary {
+  const AnnouncementSummary({
+    required this.title,
+    required this.message,
+    required this.publishedDateLabel,
+  });
+
+  final String title;
+  final String message;
+  final String publishedDateLabel;
+
+  factory AnnouncementSummary.fromJson(Map<String, dynamic> json) {
+    return AnnouncementSummary(
+      title: _string(json['title'], 'Announcement'),
+      message: _string(json['message']),
+      publishedDateLabel: _string(json['published_date_label']),
+    );
+  }
+}
+
+class WaitingStatusData {
+  const WaitingStatusData({
+    required this.approvalStatus,
+    required this.studentIsApproved,
+    required this.canUseActions,
+    required this.currentStatus,
+    required this.statusMessage,
+    required this.activeWaitingState,
+    required this.latestClosedCannotWaitState,
+  });
+
+  final String approvalStatus;
+  final bool studentIsApproved;
+  final bool canUseActions;
+  final String currentStatus;
+  final String statusMessage;
+  final WaitingStateSummary? activeWaitingState;
+  final ClosedCannotWaitState? latestClosedCannotWaitState;
+
+  factory WaitingStatusData.fromJson(Map<String, dynamic> json) {
+    final student = _asMap(json['student']);
+    final status = _asMap(json['status']);
+
+    return WaitingStatusData(
+      approvalStatus: _string(student['approval_status'], 'unknown'),
+      studentIsApproved: student['is_approved'] == true,
+      canUseActions: status['can_use_actions'] == true,
+      currentStatus: _string(status['current_status'], 'Unknown'),
+      statusMessage: _string(status['status_message']),
+      activeWaitingState: _optionalMap(
+        json['active_waiting_state'],
+        WaitingStateSummary.fromJson,
+      ),
+      latestClosedCannotWaitState: _optionalMap(
+        json['latest_closed_cannot_wait_state'],
+        ClosedCannotWaitState.fromJson,
+      ),
+    );
+  }
+}
+
+class RouteDetailData {
+  const RouteDetailData({
+    required this.busName,
+    required this.routeName,
+    required this.pickupPoints,
+  });
+
+  final String busName;
+  final String routeName;
+  final List<PickupPointSummary> pickupPoints;
+
+  factory RouteDetailData.fromJson(Map<String, dynamic> json) {
+    final bus = _asMap(json['bus']);
+    final route = _asMap(json['route']);
+
+    return RouteDetailData(
+      busName: _string(bus['bus_name'], 'Selected bus'),
+      routeName: _string(route['route_name'], 'Selected route'),
+      pickupPoints: _listOf(json['pickup_points'], PickupPointSummary.fromJson),
+    );
+  }
+}
+
+class PickupPointSummary {
+  const PickupPointSummary({
+    required this.id,
+    required this.name,
+    required this.description,
+    required this.latitude,
+    required this.longitude,
+    required this.radiusMeters,
+  });
+
+  final int id;
+  final String name;
+  final String description;
+  final double? latitude;
+  final double? longitude;
+  final int? radiusMeters;
+
+  factory PickupPointSummary.fromJson(Map<String, dynamic> json) {
+    return PickupPointSummary(
+      id: _int(json['id']),
+      name: _string(json['pickup_point_name'], 'Pickup point'),
+      description: _string(json['pickup_point_description']),
+      latitude: _double(json['latitude']),
+      longitude: _double(json['longitude']),
+      radiusMeters: _nullableInt(json['radius_meters']),
+    );
+  }
+}
+
+class _StudentHeader extends StatelessWidget {
+  const _StudentHeader({required this.data});
+
+  final StudentDashboardData data;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Welcome, ${data.student.fullName}',
+          style: theme.textTheme.headlineSmall?.copyWith(
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          data.statusMessage,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: Colors.grey.shade700,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _StatusCard extends StatelessWidget {
+  const _StatusCard({required this.data});
+
+  final StudentDashboardData data;
+
+  @override
+  Widget build(BuildContext context) {
+    final isReady = data.canUseActions;
+    final color = isReady ? Colors.green : Colors.orange;
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(isReady ? Icons.verified : Icons.info_outline, color: color),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    data.currentStatus,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text('Approval: ${data.approvalStatus}'),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StudentProfileCard extends StatelessWidget {
+  const _StudentProfileCard({required this.student});
+
+  final StudentSummary student;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SectionCard(
+      title: 'Student Summary',
+      icon: Icons.badge_outlined,
+      children: [
+        _InfoRow(label: 'Student ID', value: student.studentIdNumber),
+        _InfoRow(label: 'Course', value: student.course),
+        _InfoRow(label: 'Year Level', value: student.yearLevel),
+        _InfoRow(label: 'Email', value: student.email),
+        _InfoRow(label: 'Contact', value: student.contactNumber),
+      ],
+    );
+  }
+}
+
+class _WaitingStateCard extends StatelessWidget {
+  const _WaitingStateCard({required this.data});
+
+  final StudentDashboardData data;
+
+  @override
+  Widget build(BuildContext context) {
+    final waitingState = data.activeWaitingState;
+    final cannotWaitState = data.latestClosedCannotWaitState;
+
+    if (waitingState != null) {
+      return _SectionCard(
+        title: 'Current Request',
+        icon: Icons.front_hand_outlined,
+        children: [
+          _InfoRow(label: 'Action', value: waitingState.actionLabel),
+          _InfoRow(label: 'Bus', value: waitingState.busName),
+          _InfoRow(label: 'Pickup Point', value: waitingState.pickupPointName),
+          _InfoRow(
+            label: 'Driver Response',
+            value: waitingState.driverResponseLabel,
+          ),
+          _InfoRow(label: 'Requested At', value: waitingState.requestedAt),
+        ],
+      );
+    }
+
+    if (cannotWaitState != null) {
+      return _SectionCard(
+        title: 'Driver Response',
+        icon: Icons.warning_amber_outlined,
+        children: [
+          const Text('The driver cannot wait for the current active trip.'),
+          const SizedBox(height: 10),
+          _InfoRow(label: 'Bus', value: cannotWaitState.busName),
+          _InfoRow(
+            label: 'Pickup Point',
+            value: cannotWaitState.pickupPointName,
+          ),
+          _InfoRow(
+            label: 'Responded At',
+            value: cannotWaitState.driverRespondedAt,
+          ),
+        ],
+      );
+    }
+
+    return const _EmptyCard(
+      title: 'Current Request',
+      icon: Icons.front_hand_outlined,
+      message: 'No active wait request or pickup-point status.',
+    );
+  }
+}
+
+class _StudentActionCard extends StatelessWidget {
+  const _StudentActionCard({
+    required this.dashboard,
+    required this.routeDetail,
+    required this.selectedBusId,
+    required this.manualFallbackActionType,
+    required this.manualPickupPointId,
+    required this.isLoadingRouteDetail,
+    required this.routeDetailError,
+    required this.submittingActionType,
+    required this.isClearingWaitingState,
+    required this.onBusChanged,
+    required this.onSubmitAction,
+    required this.onSubmitManualFallback,
+    required this.onClearWaitingState,
+    required this.onManualPickupPointChanged,
+  });
+
+  final StudentDashboardData dashboard;
+  final RouteDetailData? routeDetail;
+  final int? selectedBusId;
+  final String? manualFallbackActionType;
+  final int? manualPickupPointId;
+  final bool isLoadingRouteDetail;
+  final String? routeDetailError;
+  final String? submittingActionType;
+  final bool isClearingWaitingState;
+  final ValueChanged<int?> onBusChanged;
+  final ValueChanged<String> onSubmitAction;
+  final ValueChanged<String> onSubmitManualFallback;
+  final VoidCallback onClearWaitingState;
+  final ValueChanged<int?> onManualPickupPointChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasActiveState = dashboard.activeWaitingState != null;
+    final route = routeDetail;
+
+    return _SectionCard(
+      title: 'Wait Actions',
+      icon: Icons.touch_app_outlined,
+      children: [
+        if (dashboard.availableBuses.isEmpty)
+          Text(
+            'No available bus can receive a wait request right now.',
+            style: TextStyle(color: Colors.grey.shade700),
+          )
+        else ...[
+          DropdownButtonFormField<int?>(
+            initialValue: selectedBusId,
+            decoration: const InputDecoration(
+              labelText: 'Available Buses',
+              prefixIcon: Icon(Icons.directions_bus_outlined),
+            ),
+            hint: const Text('Select Bus'),
+            items: [
+              const DropdownMenuItem<int?>(
+                value: null,
+                child: Text('Select Bus'),
+              ),
+              for (final bus in dashboard.availableBuses)
+                DropdownMenuItem<int?>(
+                  value: bus.id,
+                  child: Text('${bus.busName} - Route: ${bus.routeName}'),
+                ),
+            ],
+            onChanged: submittingActionType == null && !isClearingWaitingState
+                ? onBusChanged
+                : null,
+          ),
+          const SizedBox(height: 12),
+          if (selectedBusId == null)
+            Text(
+              'Select a bus before using Wait Request or I\'m Here.',
+              style: TextStyle(color: Colors.grey.shade700),
+            )
+          else if (isLoadingRouteDetail)
+            const LinearProgressIndicator()
+          else if (routeDetailError != null)
+            Text(
+              routeDetailError!,
+              style: TextStyle(color: Colors.red.shade700),
+            )
+          else if (route != null) ...[
+            Text(
+              '${route.routeName} - ${route.pickupPoints.length} pickup point(s)',
+              style: TextStyle(color: Colors.grey.shade700),
+            ),
+            const SizedBox(height: 14),
+            if (route.pickupPoints.isEmpty)
+              Text(
+                'No pickup points are available yet for this bus route.',
+                style: TextStyle(color: Colors.orange.shade800),
+              )
+            else ...[
+              _ActionButton(
+                icon: Icons.place_outlined,
+                label: "I'm Here",
+                actionType: 'im_here',
+                isLoading: submittingActionType == 'im_here',
+                isDisabled:
+                    submittingActionType != null || isClearingWaitingState,
+                onPressed: onSubmitAction,
+              ),
+              const SizedBox(height: 10),
+              _ActionButton(
+                icon: Icons.front_hand_outlined,
+                label: 'Wait Request',
+                actionType: 'wait_request',
+                isLoading: submittingActionType == 'wait_request',
+                isDisabled:
+                    submittingActionType != null || isClearingWaitingState,
+                onPressed: onSubmitAction,
+              ),
+              if (manualFallbackActionType != null) ...[
+                const SizedBox(height: 14),
+                _ManualFallbackPicker(
+                  actionType: manualFallbackActionType!,
+                  routeDetail: route,
+                  selectedPickupPointId: manualPickupPointId,
+                  isSubmitting:
+                      submittingActionType == manualFallbackActionType,
+                  onPickupPointChanged: onManualPickupPointChanged,
+                  onSubmit: onSubmitManualFallback,
+                ),
+              ],
+            ],
+          ],
+          if (selectedBusId != null &&
+              !isLoadingRouteDetail &&
+              routeDetailError == null &&
+              route == null) ...[
+            Text(
+              'Pickup point actions are not available yet for this bus.',
+              style: TextStyle(color: Colors.grey.shade700),
+            ),
+          ],
+          if (hasActiveState) ...[
+            const SizedBox(height: 14),
+            OutlinedButton.icon(
+              onPressed: isClearingWaitingState || submittingActionType != null
+                  ? null
+                  : onClearWaitingState,
+              icon: isClearingWaitingState
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.close),
+              label: Text(
+                isClearingWaitingState
+                    ? 'Clearing...'
+                    : 'Clear Current Request',
+              ),
+            ),
+          ],
+        ],
+      ],
+    );
+  }
+}
+
+class _ActionButton extends StatelessWidget {
+  const _ActionButton({
+    required this.icon,
+    required this.label,
+    required this.actionType,
+    required this.isLoading,
+    required this.isDisabled,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String label;
+  final String actionType;
+  final bool isLoading;
+  final bool isDisabled;
+  final ValueChanged<String> onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return FilledButton.icon(
+      onPressed: isDisabled ? null : () => onPressed(actionType),
+      icon: isLoading
+          ? const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : Icon(icon),
+      label: Text(isLoading ? 'Submitting...' : label),
+    );
+  }
+}
+
+class _ManualFallbackPicker extends StatelessWidget {
+  const _ManualFallbackPicker({
+    required this.actionType,
+    required this.routeDetail,
+    required this.selectedPickupPointId,
+    required this.isSubmitting,
+    required this.onPickupPointChanged,
+    required this.onSubmit,
+  });
+
+  final String actionType;
+  final RouteDetailData? routeDetail;
+  final int? selectedPickupPointId;
+  final bool isSubmitting;
+  final ValueChanged<int?> onPickupPointChanged;
+  final ValueChanged<String> onSubmit;
+
+  @override
+  Widget build(BuildContext context) {
+    final pickupPoints = routeDetail?.pickupPoints ?? <PickupPointSummary>[];
+    final actionLabel = actionType == 'wait_request'
+        ? 'Wait Request'
+        : "I'm Here";
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: Colors.orange.shade50,
+        border: Border.all(color: Colors.orange.shade100),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '$actionLabel pickup point',
+              style: Theme.of(
+                context,
+              ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 8),
+            if (pickupPoints.isEmpty)
+              const Text('No pickup points are available for this bus route.')
+            else ...[
+              DropdownButtonFormField<int>(
+                initialValue: selectedPickupPointId,
+                decoration: const InputDecoration(
+                  labelText: 'Pickup Point',
+                  prefixIcon: Icon(Icons.pin_drop_outlined),
+                ),
+                items: [
+                  for (final pickupPoint in pickupPoints)
+                    DropdownMenuItem(
+                      value: pickupPoint.id,
+                      child: Text(pickupPoint.name),
+                    ),
+                ],
+                onChanged: isSubmitting ? null : onPickupPointChanged,
+              ),
+              const SizedBox(height: 10),
+              FilledButton.icon(
+                onPressed: isSubmitting || selectedPickupPointId == null
+                    ? null
+                    : () => onSubmit(actionType),
+                icon: isSubmitting
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.check),
+                label: Text(
+                  isSubmitting ? 'Submitting...' : 'Submit Selected Pickup',
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _NextScheduleCard extends StatelessWidget {
+  const _NextScheduleCard({required this.schedule});
+
+  final ScheduleSummary? schedule;
+
+  @override
+  Widget build(BuildContext context) {
+    final value = schedule;
+    if (value == null) {
+      return const _EmptyCard(
+        title: 'Next Schedule',
+        icon: Icons.event_outlined,
+        message: 'No upcoming schedule is available.',
+      );
+    }
+
+    return _SectionCard(
+      title: 'Next Schedule',
+      icon: Icons.event_outlined,
+      children: [
+        Text(
+          value.scheduleName,
+          style: Theme.of(
+            context,
+          ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 10),
+        _InfoRow(
+          label: 'Departure',
+          value: value.departureLabel.isEmpty
+              ? value.departureTimeLabel
+              : value.departureLabel,
+        ),
+        _InfoRow(label: 'Arrival', value: value.arrivalTimeLabel),
+        _InfoRow(label: 'Direction', value: value.tripDirectionLabel),
+        _InfoRow(label: 'Route', value: value.routeName),
+      ],
+    );
+  }
+}
+
+class _LatestBoardingCard extends StatelessWidget {
+  const _LatestBoardingCard({required this.boarding});
+
+  final BoardingSummary? boarding;
+
+  @override
+  Widget build(BuildContext context) {
+    final value = boarding;
+    if (value == null) {
+      return const _EmptyCard(
+        title: 'Latest Boarding',
+        icon: Icons.confirmation_number_outlined,
+        message: 'No boarding record yet.',
+      );
+    }
+
+    return _SectionCard(
+      title: 'Latest Boarding',
+      icon: Icons.confirmation_number_outlined,
+      children: [
+        _InfoRow(label: 'Status', value: value.boardingStatus),
+        _InfoRow(label: 'Boarded At', value: value.boardedAtLabel),
+        _InfoRow(label: 'Bus', value: value.busName),
+        _InfoRow(label: 'Route', value: value.routeName),
+        _InfoRow(label: 'Pickup Point', value: value.pickupPointName),
+      ],
+    );
+  }
+}
+
+class _AvailableBusesCard extends StatelessWidget {
+  const _AvailableBusesCard({required this.buses});
+
+  final List<BusSummary> buses;
+
+  @override
+  Widget build(BuildContext context) {
+    if (buses.isEmpty) {
+      return const _EmptyCard(
+        title: 'Available Buses',
+        icon: Icons.directions_bus_outlined,
+        message: 'No available buses are listed.',
+      );
+    }
+
+    return _SectionCard(
+      title: 'Available Buses',
+      icon: Icons.directions_bus_outlined,
+      children: [
+        for (final bus in buses)
+          _ListTileSummary(
+            title: bus.busName,
+            subtitle: '${bus.plateNumber} - ${bus.routeName}',
+            trailing: bus.status,
+          ),
+      ],
+    );
+  }
+}
+
+class _SchedulesCard extends StatelessWidget {
+  const _SchedulesCard({required this.schedules});
+
+  final List<ScheduleSummary> schedules;
+
+  @override
+  Widget build(BuildContext context) {
+    if (schedules.isEmpty) {
+      return const _EmptyCard(
+        title: 'Schedules',
+        icon: Icons.schedule_outlined,
+        message: 'No schedules are visible yet.',
+      );
+    }
+
+    return _SectionCard(
+      title: 'Schedules',
+      icon: Icons.schedule_outlined,
+      children: [
+        for (final schedule in schedules)
+          _ListTileSummary(
+            title: schedule.scheduleName,
+            subtitle:
+                '${schedule.departureTimeLabel} - ${schedule.arrivalTimeLabel}\n${schedule.tripDirectionLabel}',
+            trailing: schedule.days.isEmpty
+                ? 'No days'
+                : schedule.days.join(', '),
+          ),
+      ],
+    );
+  }
+}
+
+class _AnnouncementsCard extends StatelessWidget {
+  const _AnnouncementsCard({required this.announcements});
+
+  final List<AnnouncementSummary> announcements;
+
+  @override
+  Widget build(BuildContext context) {
+    if (announcements.isEmpty) {
+      return const _EmptyCard(
+        title: 'Announcements',
+        icon: Icons.campaign_outlined,
+        message: 'No active announcements.',
+      );
+    }
+
+    return _SectionCard(
+      title: 'Announcements',
+      icon: Icons.campaign_outlined,
+      children: [
+        for (final announcement in announcements)
+          _ListTileSummary(
+            title: announcement.title,
+            subtitle: announcement.message,
+            trailing: announcement.publishedDateLabel,
+          ),
+      ],
+    );
+  }
+}
+
+class _SectionCard extends StatelessWidget {
+  const _SectionCard({
+    required this.title,
+    required this.icon,
+    required this.children,
+  });
+
+  final String title;
+  final IconData icon;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(icon, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            ...children,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EmptyCard extends StatelessWidget {
+  const _EmptyCard({
+    required this.title,
+    required this.icon,
+    required this.message,
+  });
+
+  final String title;
+  final IconData icon;
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SectionCard(
+      title: title,
+      icon: icon,
+      children: [Text(message, style: TextStyle(color: Colors.grey.shade700))],
+    );
+  }
+}
+
+class _InfoRow extends StatelessWidget {
+  const _InfoRow({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 112,
+            child: Text(
+              label,
+              style: TextStyle(
+                color: Colors.grey.shade700,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(child: Text(value.isEmpty ? 'N/A' : value)),
+        ],
+      ),
+    );
+  }
+}
+
+class _ListTileSummary extends StatelessWidget {
+  const _ListTileSummary({
+    required this.title,
+    required this.subtitle,
+    required this.trailing,
+  });
+
+  final String title;
+  final String subtitle;
+  final String trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 3),
+                Text(subtitle, style: TextStyle(color: Colors.grey.shade700)),
+              ],
+            ),
+          ),
+          if (trailing.isNotEmpty) ...[
+            const SizedBox(width: 12),
+            Text(
+              trailing,
+              textAlign: TextAlign.end,
+              style: TextStyle(
+                color: Colors.grey.shade700,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _DashboardError extends StatelessWidget {
+  const _DashboardError({required this.message, required this.onRetry});
+
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.error_outline, size: 42, color: Colors.red.shade700),
+            const SizedBox(height: 12),
+            Text(
+              'Unable to load student dashboard.',
+              style: Theme.of(
+                context,
+              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 8),
+            Text(message, textAlign: TextAlign.center),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Try again'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class StudentDashboardException implements Exception {
+  const StudentDashboardException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+Map<String, dynamic> _asMap(Object? value) {
+  return value is Map<String, dynamic> ? value : <String, dynamic>{};
+}
+
+T? _optionalMap<T>(Object? value, T Function(Map<String, dynamic>) mapper) {
+  if (value is Map<String, dynamic>) {
+    return mapper(value);
+  }
+
+  return null;
+}
+
+List<T> _listOf<T>(Object? value, T Function(Map<String, dynamic>) mapper) {
+  if (value is! List) {
+    return <T>[];
+  }
+
+  return value
+      .whereType<Map<String, dynamic>>()
+      .map(mapper)
+      .toList(growable: false);
+}
+
+List<String> _stringList(Object? value) {
+  if (value is! List) {
+    return <String>[];
+  }
+
+  return value.map((item) => item.toString()).toList(growable: false);
+}
+
+String _string(Object? value, [String fallback = '']) {
+  if (value == null) {
+    return fallback;
+  }
+
+  final text = value.toString();
+  return text.isEmpty ? fallback : text;
+}
+
+int _int(Object? value) {
+  if (value is int) {
+    return value;
+  }
+
+  return int.tryParse(value?.toString() ?? '') ?? 0;
+}
+
+int? _nullableInt(Object? value) {
+  if (value == null) {
+    return null;
+  }
+
+  if (value is int) {
+    return value;
+  }
+
+  return int.tryParse(value.toString());
+}
+
+double? _double(Object? value) {
+  if (value == null) {
+    return null;
+  }
+
+  if (value is num) {
+    return value.toDouble();
+  }
+
+  return double.tryParse(value.toString());
+}

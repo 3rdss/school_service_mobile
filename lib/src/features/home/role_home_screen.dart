@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../student/student_dashboard_screen.dart';
 import '../../services/auth_session.dart';
 
 class RoleHomeScreen extends StatelessWidget {
@@ -14,6 +15,10 @@ class RoleHomeScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (session.role == 'student') {
+      return StudentDashboardScreen(session: session, onLogout: onLogout);
+    }
+
     final user = session.user;
     final barangayId = user['barangay_id']?.toString() ?? 'N/A';
 

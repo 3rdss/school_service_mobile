@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
@@ -49,12 +50,28 @@ class ApiClient {
     final headers = <String, String>{
       'Accept': 'application/json',
       'Content-Type': 'application/json',
+      'ngrok-skip-browser-warning': 'true',
       if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
     };
 
-    final response = method == 'GET'
-        ? await _http.get(uri, headers: headers)
-        : await _http.post(uri, headers: headers, body: jsonEncode(body ?? {}));
+    final http.Response response;
+    try {
+      response = method == 'GET'
+          ? await _http.get(uri, headers: headers)
+          : await _http.post(
+              uri,
+              headers: headers,
+              body: jsonEncode(body ?? {}),
+            );
+    } on SocketException {
+      throw ApiClientException(
+        'Unable to reach the API server at ${ApiConfig.mobileBaseUrl}.',
+      );
+    } on http.ClientException catch (exception) {
+      throw ApiClientException(
+        'Unable to reach the API server at ${ApiConfig.mobileBaseUrl}. ${exception.message}',
+      );
+    }
 
     return ApiResponse(
       statusCode: response.statusCode,
@@ -74,4 +91,13 @@ class ApiClient {
 
     return <String, dynamic>{'data': decoded};
   }
+}
+
+class ApiClientException implements Exception {
+  const ApiClientException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
 }

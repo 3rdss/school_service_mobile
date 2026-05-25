@@ -57,14 +57,18 @@ class AuthSession {
     required String email,
     required String password,
   }) async {
-    final response = await _apiClient.post(
-      '/login',
-      body: {
-        'email': email.trim(),
-        'password': password,
-        'device_name': 'Flutter App',
-      },
-    );
+    final response = await _apiClient
+        .post(
+          '/login',
+          body: {
+            'email': email.trim(),
+            'password': password,
+            'device_name': 'Flutter App',
+          },
+        )
+        .onError<ApiClientException>((exception, stackTrace) {
+          throw AuthException(exception.message);
+        });
 
     if (!response.isOk) {
       throw AuthException(response.message);
