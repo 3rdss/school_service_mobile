@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../parent/parent_dashboard_screen.dart';
 import '../student/student_dashboard_screen.dart';
 import '../../services/auth_session.dart';
 
@@ -17,6 +18,10 @@ class RoleHomeScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     if (session.role == 'student') {
       return StudentDashboardScreen(session: session, onLogout: onLogout);
+    }
+
+    if (session.role == 'parent') {
+      return ParentDashboardScreen(session: session, onLogout: onLogout);
     }
 
     final user = session.user;

@@ -3,8 +3,8 @@ import 'package:flutter/material.dart';
 import '../../services/api_client.dart';
 import '../../services/auth_session.dart';
 
-class StudentNotificationsScreen extends StatefulWidget {
-  const StudentNotificationsScreen({
+class MobileNotificationsScreen extends StatefulWidget {
+  const MobileNotificationsScreen({
     super.key,
     required this.session,
     this.apiClient = const ApiClient(),
@@ -14,12 +14,11 @@ class StudentNotificationsScreen extends StatefulWidget {
   final ApiClient apiClient;
 
   @override
-  State<StudentNotificationsScreen> createState() =>
-      _StudentNotificationsScreenState();
+  State<MobileNotificationsScreen> createState() =>
+      _MobileNotificationsScreenState();
 }
 
-class _StudentNotificationsScreenState
-    extends State<StudentNotificationsScreen> {
+class _MobileNotificationsScreenState extends State<MobileNotificationsScreen> {
   List<MobileNotificationItem> _notifications =
       const <MobileNotificationItem>[];
   bool _isLoading = true;
@@ -50,7 +49,7 @@ class _StudentNotificationsScreenState
       );
 
       if (!response.isOk) {
-        throw StudentNotificationsException(response.message);
+        throw MobileNotificationsException(response.message);
       }
 
       if (!mounted) {
@@ -61,7 +60,7 @@ class _StudentNotificationsScreenState
         _notifications = _notificationList(response.body);
         _errorMessage = null;
       });
-    } on StudentNotificationsException catch (exception) {
+    } on MobileNotificationsException catch (exception) {
       if (!mounted) {
         return;
       }
@@ -136,7 +135,7 @@ class _StudentNotificationsScreenState
       );
 
       if (!response.isOk) {
-        throw StudentNotificationsException(response.message);
+        throw MobileNotificationsException(response.message);
       }
 
       if (!mounted) {
@@ -152,7 +151,7 @@ class _StudentNotificationsScreenState
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(SnackBar(content: Text(response.message)));
-    } on StudentNotificationsException catch (exception) {
+    } on MobileNotificationsException catch (exception) {
       if (!mounted) {
         return;
       }
@@ -442,8 +441,8 @@ class _InboxStateCard extends StatelessWidget {
   }
 }
 
-class StudentNotificationsException implements Exception {
-  const StudentNotificationsException(this.message);
+class MobileNotificationsException implements Exception {
+  const MobileNotificationsException(this.message);
 
   final String message;
 

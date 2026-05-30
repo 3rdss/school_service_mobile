@@ -1,0 +1,1276 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../../services/api_client.dart';
+import '../../services/auth_session.dart';
+import '../notifications/mobile_notifications_screen.dart';
+import '../student/student_live_tracking_screen.dart';
+
+class ParentDashboardScreen extends StatefulWidget {
+  const ParentDashboardScreen({
+    super.key,
+    required this.session,
+    required this.onLogout,
+    this.apiClient = const ApiClient(),
+  });
+
+  final AuthSessionData session;
+  final VoidCallback onLogout;
+  final ApiClient apiClient;
+
+  @override
+  State<ParentDashboardScreen> createState() => _ParentDashboardScreenState();
+}
+
+class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
+  ParentDashboardData? _dashboard;
+  String? _errorMessage;
+  bool _isLoading = true;
+  bool _isRefreshing = false;
+  bool _statusPollInFlight = false;
+  Timer? _statusTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadInitialDashboard();
+    _statusTimer = Timer.periodic(
+      const Duration(seconds: 8),
+      (_) => _pollStatus(),
+    );
+  }
+
+  @override
+  void dispose() {
+    _statusTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<ParentDashboardData> _loadDashboard() async {
+    try {
+      final response = await widget.apiClient.get(
+        '/parent/dashboard',
+        token: widget.session.token,
+      );
+
+      if (!response.isOk) {
+        throw ParentDashboardException(response.message);
+      }
+
+      return ParentDashboardData.fromJson(response.body);
+    } on ParentDashboardException {
+      rethrow;
+    } catch (_) {
+      throw const ParentDashboardException(
+        'Unable to reach the server. Please check the API connection.',
+      );
+    }
+  }
+
+  Future<ParentStatusUpdate> _loadStatus() async {
+    final response = await widget.apiClient.get(
+      '/parent/waiting-state/status',
+      token: widget.session.token,
+    );
+
+    if (!response.isOk) {
+      throw ParentDashboardException(response.message);
+    }
+
+    return ParentStatusUpdate.fromJson(response.body);
+  }
+
+  Future<void> _loadInitialDashboard() async {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final dashboard = await _loadDashboard();
+      if (!mounted) {
+        return;
+      }
+
+      setState(() {
+        _dashboard = dashboard;
+        _isLoading = false;
+      });
+    } on ParentDashboardException catch (exception) {
+      if (!mounted) {
+        return;
+      }
+
+      setState(() {
+        _errorMessage = exception.message;
+        _isLoading = false;
+      });
+    }
+  }
+
+  Future<void> _refresh() async {
+    if (_isRefreshing) {
+      return;
+    }
+
+    setState(() => _isRefreshing = true);
+
+    try {
+      final dashboard = await _loadDashboard();
+      if (!mounted) {
+        return;
+      }
+
+      setState(() {
+        _dashboard = dashboard;
+        _errorMessage = null;
+      });
+    } on ParentDashboardException catch (exception) {
+      if (!mounted) {
+        return;
+      }
+
+      if (_dashboard == null) {
+        setState(() => _errorMessage = exception.message);
+      } else {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(exception.message)));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isRefreshing = false);
+      }
+    }
+  }
+
+  Future<void> _pollStatus() async {
+    final dashboard = _dashboard;
+    if (!mounted ||
+        dashboard == null ||
+        !dashboard.parent.isApproved ||
+        _statusPollInFlight) {
+      return;
+    }
+
+    _statusPollInFlight = true;
+
+    try {
+      final update = await _loadStatus();
+      if (!mounted) {
+        return;
+      }
+
+      final currentDashboard = _dashboard;
+      if (currentDashboard == null) {
+        return;
+      }
+
+      setState(() {
+        _dashboard = currentDashboard.copyWithStatus(update);
+      });
+    } catch (_) {
+      // Match the web dashboard: polling failures stay quiet and retry later.
+    } finally {
+      _statusPollInFlight = false;
+    }
+  }
+
+  void _openNotificationsScreen() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => MobileNotificationsScreen(session: widget.session),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Parent Dashboard'),
+        actions: [
+          IconButton(
+            tooltip: 'Refresh',
+            onPressed: _isRefreshing ? null : _refresh,
+            icon: _isRefreshing
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh),
+          ),
+          IconButton(
+            tooltip: 'Notifications',
+            onPressed: _openNotificationsScreen,
+            icon: const Icon(Icons.notifications_outlined),
+          ),
+          IconButton(
+            tooltip: 'Logout',
+            onPressed: widget.onLogout,
+            icon: const Icon(Icons.logout),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: Builder(
+          builder: (context) {
+            final dashboard = _dashboard;
+
+            if (_isLoading && dashboard == null) {
+              return const Center(child: CircularProgressIndicator());
+            }
+
+            if (dashboard == null) {
+              return _ParentDashboardError(
+                message:
+                    _errorMessage ?? 'No parent dashboard data was returned.',
+                onRetry: _loadInitialDashboard,
+              );
+            }
+
+            return Stack(
+              children: [
+                RefreshIndicator(
+                  onRefresh: _refresh,
+                  child: ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.all(20),
+                    children: [
+                      _ParentHeader(data: dashboard),
+                      const SizedBox(height: 16),
+                      _ChildStatusCard(data: dashboard),
+                      const SizedBox(height: 16),
+                      _LinkedChildCard(student: dashboard.linkedStudent),
+                      const SizedBox(height: 16),
+                      _CurrentChildRequestCard(data: dashboard),
+                      const SizedBox(height: 16),
+                      _BusTripCard(summary: dashboard.busTripSummary),
+                      if (dashboard.canShowLiveTracking) ...[
+                        const SizedBox(height: 16),
+                        _ParentLiveTrackingCard(
+                          session: widget.session,
+                          apiClient: widget.apiClient,
+                          parent: dashboard.parent,
+                          summary: dashboard.busTripSummary!,
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+                      _LatestBoardingCard(boarding: dashboard.latestBoarding),
+                      const SizedBox(height: 16),
+                      _AnnouncementsCard(
+                        announcements: dashboard.announcements,
+                      ),
+                    ],
+                  ),
+                ),
+                if (_isRefreshing)
+                  const Positioned(
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    child: LinearProgressIndicator(),
+                  ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class ParentDashboardData {
+  const ParentDashboardData({
+    required this.parent,
+    required this.linkedStudent,
+    required this.dashboard,
+    required this.busTripSummary,
+    required this.activeWaitingState,
+    required this.latestCannotWaitState,
+    required this.latestBoarding,
+    required this.announcements,
+  });
+
+  final ParentSummary parent;
+  final LinkedStudentSummary? linkedStudent;
+  final ParentDashboardSummary dashboard;
+  final BusTripSummary? busTripSummary;
+  final ParentWaitingState? activeWaitingState;
+  final ParentCannotWaitState? latestCannotWaitState;
+  final ParentBoardingSummary? latestBoarding;
+  final List<ParentAnnouncementSummary> announcements;
+
+  bool get canShowLiveTracking {
+    return dashboard.canMonitor &&
+        parent.barangayId != null &&
+        busTripSummary?.busId != null;
+  }
+
+  factory ParentDashboardData.fromJson(Map<String, dynamic> json) {
+    return ParentDashboardData(
+      parent: ParentSummary.fromJson(_asMap(json['parent'])),
+      linkedStudent: _optionalMap(
+        json['linked_student'],
+        LinkedStudentSummary.fromJson,
+      ),
+      dashboard: ParentDashboardSummary.fromJson(_asMap(json['dashboard'])),
+      busTripSummary: _optionalMap(
+        json['bus_trip_summary'],
+        BusTripSummary.fromJson,
+      ),
+      activeWaitingState: _optionalMap(
+        json['active_waiting_state'],
+        ParentWaitingState.fromJson,
+      ),
+      latestCannotWaitState: _optionalMap(
+        json['latest_closed_cannot_wait_state'],
+        ParentCannotWaitState.fromJson,
+      ),
+      latestBoarding: _optionalMap(
+        json['latest_boarding'],
+        ParentBoardingSummary.fromJson,
+      ),
+      announcements: _listOf(
+        json['announcements'],
+        ParentAnnouncementSummary.fromJson,
+      ),
+    );
+  }
+
+  ParentDashboardData copyWithStatus(ParentStatusUpdate update) {
+    return ParentDashboardData(
+      parent: parent.copyWithApproval(update.parent),
+      linkedStudent: update.linkedStudent ?? linkedStudent,
+      dashboard: dashboard.copyWithStatus(update.status),
+      busTripSummary: busTripSummary,
+      activeWaitingState: update.activeWaitingState,
+      latestCannotWaitState: update.latestCannotWaitState,
+      latestBoarding: update.latestBoarding ?? latestBoarding,
+      announcements: announcements,
+    );
+  }
+}
+
+class ParentSummary {
+  const ParentSummary({
+    required this.barangayId,
+    required this.fullName,
+    required this.studentIdNumber,
+    required this.relationship,
+    required this.approvalStatus,
+    required this.isApproved,
+  });
+
+  final int? barangayId;
+  final String fullName;
+  final String studentIdNumber;
+  final String relationship;
+  final String approvalStatus;
+  final bool isApproved;
+
+  factory ParentSummary.fromJson(Map<String, dynamic> json) {
+    return ParentSummary(
+      barangayId: _nullableInt(json['barangay_id']),
+      fullName: _string(json['full_name'], 'Parent'),
+      studentIdNumber: _string(json['student_id_number'], 'N/A'),
+      relationship: _string(json['relationship'], 'Guardian'),
+      approvalStatus: _string(json['approval_status'], 'unknown'),
+      isApproved: json['is_approved'] == true,
+    );
+  }
+
+  ParentSummary copyWithApproval(ParentApprovalStatus update) {
+    return ParentSummary(
+      barangayId: barangayId,
+      fullName: fullName,
+      studentIdNumber: studentIdNumber,
+      relationship: relationship,
+      approvalStatus: update.approvalStatus,
+      isApproved: update.isApproved,
+    );
+  }
+}
+
+class LinkedStudentSummary {
+  const LinkedStudentSummary({
+    required this.fullName,
+    required this.studentIdNumber,
+    required this.approvalStatus,
+    required this.isApproved,
+  });
+
+  final String fullName;
+  final String studentIdNumber;
+  final String approvalStatus;
+  final bool isApproved;
+
+  factory LinkedStudentSummary.fromJson(Map<String, dynamic> json) {
+    return LinkedStudentSummary(
+      fullName: _string(json['full_name'], 'Linked student'),
+      studentIdNumber: _string(json['student_id_number'], 'N/A'),
+      approvalStatus: _string(json['approval_status'], 'unknown'),
+      isApproved: json['is_approved'] == true,
+    );
+  }
+}
+
+class ParentDashboardSummary {
+  const ParentDashboardSummary({
+    required this.canMonitor,
+    required this.currentStatus,
+    required this.trackingMessage,
+  });
+
+  final bool canMonitor;
+  final String currentStatus;
+  final String trackingMessage;
+
+  factory ParentDashboardSummary.fromJson(Map<String, dynamic> json) {
+    return ParentDashboardSummary(
+      canMonitor: json['can_monitor'] == true,
+      currentStatus: _string(json['current_status'], 'Unknown'),
+      trackingMessage: _string(json['tracking_message']),
+    );
+  }
+
+  ParentDashboardSummary copyWithStatus(ParentStatusSummary status) {
+    return ParentDashboardSummary(
+      canMonitor: status.canMonitor,
+      currentStatus: status.currentStatus,
+      trackingMessage: status.statusMessage,
+    );
+  }
+}
+
+class BusTripSummary {
+  const BusTripSummary({
+    required this.busId,
+    required this.busName,
+    required this.plateNumber,
+    required this.routeName,
+    required this.driverName,
+    required this.tripStatus,
+    required this.tripDirection,
+  });
+
+  final int? busId;
+  final String busName;
+  final String plateNumber;
+  final String routeName;
+  final String driverName;
+  final String tripStatus;
+  final String tripDirection;
+
+  factory BusTripSummary.fromJson(Map<String, dynamic> json) {
+    final bus = _asMap(json['bus']);
+    final route = _asMap(bus['route']);
+    final driver = _asMap(bus['driver']);
+    final trip = _asMap(json['tracked_trip']);
+
+    return BusTripSummary(
+      busId: _nullableInt(bus['id']),
+      busName: _string(bus['bus_name'], 'No bus context'),
+      plateNumber: _string(bus['plate_number'], 'N/A'),
+      routeName: _string(route['route_name'], 'No route assigned'),
+      driverName: _string(driver['full_name'], 'Driver unavailable'),
+      tripStatus: _label(_string(trip['trip_status'], 'No Active Trip')),
+      tripDirection: _directionLabel(_string(trip['trip_direction'])),
+    );
+  }
+}
+
+class ParentWaitingState {
+  const ParentWaitingState({
+    required this.actionLabel,
+    required this.busName,
+    required this.pickupPointName,
+    required this.driverResponseLabel,
+    required this.requestedAt,
+  });
+
+  final String actionLabel;
+  final String busName;
+  final String pickupPointName;
+  final String driverResponseLabel;
+  final String requestedAt;
+
+  factory ParentWaitingState.fromJson(Map<String, dynamic> json) {
+    final bus = _asMap(json['bus']);
+    final pickupPoint = _asMap(json['pickup_point']);
+
+    return ParentWaitingState(
+      actionLabel: _string(json['action_label'], 'Active request'),
+      busName: _string(json['bus_name'], _string(bus['bus_name'], 'N/A')),
+      pickupPointName: _string(
+        pickupPoint['pickup_point_name'],
+        _string(json['pickup_point_name'], 'N/A'),
+      ),
+      driverResponseLabel: _string(
+        json['driver_response_label'],
+        'Waiting for driver response',
+      ),
+      requestedAt: _dateLabel(json['requested_at']),
+    );
+  }
+}
+
+class ParentCannotWaitState {
+  const ParentCannotWaitState({
+    required this.busName,
+    required this.pickupPointName,
+    required this.driverRespondedAt,
+  });
+
+  final String busName;
+  final String pickupPointName;
+  final String driverRespondedAt;
+
+  factory ParentCannotWaitState.fromJson(Map<String, dynamic> json) {
+    return ParentCannotWaitState(
+      busName: _string(json['bus_name'], 'N/A'),
+      pickupPointName: _string(json['pickup_point_name'], 'N/A'),
+      driverRespondedAt: _dateLabel(json['driver_responded_at']),
+    );
+  }
+}
+
+class ParentBoardingSummary {
+  const ParentBoardingSummary({
+    required this.boardingStatus,
+    required this.boardedAt,
+    required this.busName,
+    required this.routeName,
+    required this.pickupPointName,
+  });
+
+  final String boardingStatus;
+  final String boardedAt;
+  final String busName;
+  final String routeName;
+  final String pickupPointName;
+
+  factory ParentBoardingSummary.fromJson(Map<String, dynamic> json) {
+    return ParentBoardingSummary(
+      boardingStatus: _label(_string(json['boarding_status'], 'N/A')),
+      boardedAt: _string(
+        json['boarded_at_label'],
+        _dateLabel(json['boarded_at']),
+      ),
+      busName: _string(json['bus_name'], 'N/A'),
+      routeName: _string(json['route_name'], 'N/A'),
+      pickupPointName: _string(json['pickup_point_name'], 'N/A'),
+    );
+  }
+}
+
+class ParentAnnouncementSummary {
+  const ParentAnnouncementSummary({
+    required this.title,
+    required this.message,
+    required this.publishedDateLabel,
+  });
+
+  final String title;
+  final String message;
+  final String publishedDateLabel;
+
+  factory ParentAnnouncementSummary.fromJson(Map<String, dynamic> json) {
+    return ParentAnnouncementSummary(
+      title: _string(json['title'], 'Announcement'),
+      message: _string(json['message']),
+      publishedDateLabel: _string(json['published_date_label']),
+    );
+  }
+}
+
+class ParentStatusUpdate {
+  const ParentStatusUpdate({
+    required this.parent,
+    required this.linkedStudent,
+    required this.status,
+    required this.activeWaitingState,
+    required this.latestCannotWaitState,
+    required this.latestBoarding,
+  });
+
+  final ParentApprovalStatus parent;
+  final LinkedStudentSummary? linkedStudent;
+  final ParentStatusSummary status;
+  final ParentWaitingState? activeWaitingState;
+  final ParentCannotWaitState? latestCannotWaitState;
+  final ParentBoardingSummary? latestBoarding;
+
+  factory ParentStatusUpdate.fromJson(Map<String, dynamic> json) {
+    return ParentStatusUpdate(
+      parent: ParentApprovalStatus.fromJson(_asMap(json['parent'])),
+      linkedStudent: _optionalMap(
+        json['linked_student'],
+        LinkedStudentSummary.fromJson,
+      ),
+      status: ParentStatusSummary.fromJson(_asMap(json['status'])),
+      activeWaitingState: _optionalMap(
+        json['active_waiting_state'],
+        ParentWaitingState.fromJson,
+      ),
+      latestCannotWaitState: _optionalMap(
+        json['latest_closed_cannot_wait_state'],
+        ParentCannotWaitState.fromJson,
+      ),
+      latestBoarding: _optionalMap(
+        json['latest_boarding'],
+        ParentBoardingSummary.fromJson,
+      ),
+    );
+  }
+}
+
+class ParentApprovalStatus {
+  const ParentApprovalStatus({
+    required this.approvalStatus,
+    required this.isApproved,
+  });
+
+  final String approvalStatus;
+  final bool isApproved;
+
+  factory ParentApprovalStatus.fromJson(Map<String, dynamic> json) {
+    return ParentApprovalStatus(
+      approvalStatus: _string(json['approval_status'], 'unknown'),
+      isApproved: json['is_approved'] == true,
+    );
+  }
+}
+
+class ParentStatusSummary {
+  const ParentStatusSummary({
+    required this.canMonitor,
+    required this.currentStatus,
+    required this.statusMessage,
+  });
+
+  final bool canMonitor;
+  final String currentStatus;
+  final String statusMessage;
+
+  factory ParentStatusSummary.fromJson(Map<String, dynamic> json) {
+    return ParentStatusSummary(
+      canMonitor: json['can_monitor'] == true,
+      currentStatus: _string(json['current_status'], 'Unknown'),
+      statusMessage: _string(json['status_message']),
+    );
+  }
+}
+
+class _ParentHeader extends StatelessWidget {
+  const _ParentHeader({required this.data});
+
+  final ParentDashboardData data;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Welcome, ${data.parent.fullName}',
+          style: Theme.of(
+            context,
+          ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'Monitoring for ${data.linkedStudent?.fullName ?? data.parent.studentIdNumber}',
+          style: TextStyle(color: Colors.grey.shade700),
+        ),
+      ],
+    );
+  }
+}
+
+class _ChildStatusCard extends StatelessWidget {
+  const _ChildStatusCard({required this.data});
+
+  final ParentDashboardData data;
+
+  @override
+  Widget build(BuildContext context) {
+    final status = data.dashboard.currentStatus;
+    final color = _statusColor(status, data.dashboard.canMonitor);
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(_statusIcon(status), color: color),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    status,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  if (data.dashboard.trackingMessage.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(data.dashboard.trackingMessage),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LinkedChildCard extends StatelessWidget {
+  const _LinkedChildCard({required this.student});
+
+  final LinkedStudentSummary? student;
+
+  @override
+  Widget build(BuildContext context) {
+    final child = student;
+    if (child == null) {
+      return const _EmptyCard(
+        title: 'Linked Child',
+        icon: Icons.person_search_outlined,
+        message: 'No linked student record was found for this account.',
+      );
+    }
+
+    return _SectionCard(
+      title: 'Linked Child',
+      icon: Icons.child_care_outlined,
+      children: [
+        _InfoRow(label: 'Name', value: child.fullName),
+        _InfoRow(label: 'Student ID', value: child.studentIdNumber),
+        _InfoRow(label: 'Status', value: _label(child.approvalStatus)),
+      ],
+    );
+  }
+}
+
+class _CurrentChildRequestCard extends StatelessWidget {
+  const _CurrentChildRequestCard({required this.data});
+
+  final ParentDashboardData data;
+
+  @override
+  Widget build(BuildContext context) {
+    final waitingState = data.activeWaitingState;
+    final cannotWaitState = data.latestCannotWaitState;
+
+    if (waitingState != null) {
+      return _SectionCard(
+        title: 'Child Request',
+        icon: Icons.front_hand_outlined,
+        children: [
+          _InfoRow(label: 'Action', value: waitingState.actionLabel),
+          _InfoRow(label: 'Bus', value: waitingState.busName),
+          _InfoRow(label: 'Pickup Point', value: waitingState.pickupPointName),
+          _InfoRow(label: 'Driver', value: waitingState.driverResponseLabel),
+          _InfoRow(label: 'Requested At', value: waitingState.requestedAt),
+        ],
+      );
+    }
+
+    if (cannotWaitState != null) {
+      return Card(
+        color: Colors.orange.shade50,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.warning_amber_outlined,
+                    color: Colors.orange.shade800,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Driver Cannot Wait',
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              _InfoRow(label: 'Bus', value: cannotWaitState.busName),
+              _InfoRow(
+                label: 'Pickup Point',
+                value: cannotWaitState.pickupPointName,
+              ),
+              _InfoRow(
+                label: 'Responded At',
+                value: cannotWaitState.driverRespondedAt,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return const _EmptyCard(
+      title: 'Child Request',
+      icon: Icons.front_hand_outlined,
+      message: 'No active wait request or pickup-point status.',
+    );
+  }
+}
+
+class _BusTripCard extends StatelessWidget {
+  const _BusTripCard({required this.summary});
+
+  final BusTripSummary? summary;
+
+  @override
+  Widget build(BuildContext context) {
+    final data = summary;
+    if (data == null) {
+      return const _EmptyCard(
+        title: 'Bus & Trip',
+        icon: Icons.directions_bus_outlined,
+        message: 'No bus context is available yet.',
+      );
+    }
+
+    return _SectionCard(
+      title: 'Bus & Trip',
+      icon: Icons.directions_bus_outlined,
+      children: [
+        _InfoRow(label: 'Bus', value: data.busName),
+        _InfoRow(label: 'Plate', value: data.plateNumber),
+        _InfoRow(label: 'Route', value: data.routeName),
+        _InfoRow(label: 'Driver', value: data.driverName),
+        _InfoRow(label: 'Trip', value: data.tripStatus),
+        if (data.tripDirection.isNotEmpty)
+          _InfoRow(label: 'Direction', value: data.tripDirection),
+      ],
+    );
+  }
+}
+
+class _ParentLiveTrackingCard extends StatelessWidget {
+  const _ParentLiveTrackingCard({
+    required this.session,
+    required this.apiClient,
+    required this.parent,
+    required this.summary,
+  });
+
+  final AuthSessionData session;
+  final ApiClient apiClient;
+  final ParentSummary parent;
+  final BusTripSummary summary;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SectionCard(
+      title: 'Live Tracking',
+      icon: Icons.map_outlined,
+      children: [
+        Text(
+          'Read-only live bus status for your child.',
+          style: TextStyle(color: Colors.grey.shade700),
+        ),
+        const SizedBox(height: 12),
+        StudentLiveTrackingPreview(
+          session: session,
+          apiClient: apiClient,
+          barangayId: parent.barangayId,
+          selectedBusId: summary.busId!,
+          fallbackBusName: summary.busName,
+          fallbackRouteName: summary.routeName,
+          fallbackDriverName: summary.driverName,
+          showDriverInSummary: true,
+        ),
+      ],
+    );
+  }
+}
+
+class _LatestBoardingCard extends StatelessWidget {
+  const _LatestBoardingCard({required this.boarding});
+
+  final ParentBoardingSummary? boarding;
+
+  @override
+  Widget build(BuildContext context) {
+    final data = boarding;
+    if (data == null) {
+      return const _EmptyCard(
+        title: 'Latest Boarding',
+        icon: Icons.confirmation_number_outlined,
+        message: 'No boarding record yet.',
+      );
+    }
+
+    return _SectionCard(
+      title: 'Latest Boarding',
+      icon: Icons.confirmation_number_outlined,
+      children: [
+        _InfoRow(label: 'Status', value: data.boardingStatus),
+        _InfoRow(label: 'Boarded At', value: data.boardedAt),
+        _InfoRow(label: 'Bus', value: data.busName),
+        _InfoRow(label: 'Route', value: data.routeName),
+        _InfoRow(label: 'Pickup Point', value: data.pickupPointName),
+      ],
+    );
+  }
+}
+
+class _AnnouncementsCard extends StatelessWidget {
+  const _AnnouncementsCard({required this.announcements});
+
+  final List<ParentAnnouncementSummary> announcements;
+
+  @override
+  Widget build(BuildContext context) {
+    if (announcements.isEmpty) {
+      return const _EmptyCard(
+        title: 'Announcements',
+        icon: Icons.campaign_outlined,
+        message: 'No active announcements.',
+      );
+    }
+
+    return _SectionCard(
+      title: 'Announcements',
+      icon: Icons.campaign_outlined,
+      children: [
+        for (final announcement in announcements)
+          _ListTileSummary(
+            title: announcement.title,
+            subtitle: announcement.message,
+            trailing: announcement.publishedDateLabel,
+          ),
+      ],
+    );
+  }
+}
+
+class _SectionCard extends StatelessWidget {
+  const _SectionCard({
+    required this.title,
+    required this.icon,
+    required this.children,
+  });
+
+  final String title;
+  final IconData icon;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(icon, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            ...children,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EmptyCard extends StatelessWidget {
+  const _EmptyCard({
+    required this.title,
+    required this.icon,
+    required this.message,
+  });
+
+  final String title;
+  final IconData icon;
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SectionCard(
+      title: title,
+      icon: icon,
+      children: [Text(message, style: TextStyle(color: Colors.grey.shade700))],
+    );
+  }
+}
+
+class _InfoRow extends StatelessWidget {
+  const _InfoRow({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 112,
+            child: Text(
+              label,
+              style: TextStyle(
+                color: Colors.grey.shade700,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(child: Text(value.isEmpty ? 'N/A' : value)),
+        ],
+      ),
+    );
+  }
+}
+
+class _ListTileSummary extends StatelessWidget {
+  const _ListTileSummary({
+    required this.title,
+    required this.subtitle,
+    required this.trailing,
+  });
+
+  final String title;
+  final String subtitle;
+  final String trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 3),
+                Text(subtitle, style: TextStyle(color: Colors.grey.shade700)),
+              ],
+            ),
+          ),
+          if (trailing.isNotEmpty) ...[
+            const SizedBox(width: 12),
+            Text(
+              trailing,
+              textAlign: TextAlign.end,
+              style: TextStyle(
+                color: Colors.grey.shade700,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ParentDashboardError extends StatelessWidget {
+  const _ParentDashboardError({required this.message, required this.onRetry});
+
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.error_outline, size: 42, color: Colors.red.shade700),
+            const SizedBox(height: 12),
+            Text(
+              'Unable to load parent dashboard.',
+              style: Theme.of(
+                context,
+              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 8),
+            Text(message, textAlign: TextAlign.center),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Try again'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class ParentDashboardException implements Exception {
+  const ParentDashboardException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+Color _statusColor(String status, bool canMonitor) {
+  final normalized = status.toLowerCase();
+  if (!canMonitor || normalized.contains('required')) {
+    return Colors.orange;
+  }
+  if (normalized.contains('cannot')) {
+    return Colors.red;
+  }
+  if (normalized.contains('board')) {
+    return Colors.blue;
+  }
+  if (normalized.contains('wait')) {
+    return Colors.green;
+  }
+
+  return Colors.green;
+}
+
+IconData _statusIcon(String status) {
+  final normalized = status.toLowerCase();
+  if (normalized.contains('cannot')) {
+    return Icons.warning_amber_outlined;
+  }
+  if (normalized.contains('board')) {
+    return Icons.confirmation_number_outlined;
+  }
+  if (normalized.contains('wait')) {
+    return Icons.front_hand_outlined;
+  }
+
+  return Icons.family_restroom_outlined;
+}
+
+String _directionLabel(String value) {
+  return switch (value) {
+    'outbound' => 'Morning Pickup - Barangay to School',
+    'return' => 'Afternoon Return - School to Barangay',
+    '' => '',
+    _ => _label(value),
+  };
+}
+
+String _label(String value) {
+  if (value.isEmpty) {
+    return value;
+  }
+
+  return value
+      .replaceAll('_', ' ')
+      .split(' ')
+      .where((part) => part.isNotEmpty)
+      .map((part) => part[0].toUpperCase() + part.substring(1).toLowerCase())
+      .join(' ');
+}
+
+String _dateLabel(Object? value) {
+  if (value == null) {
+    return 'N/A';
+  }
+
+  final parsed = DateTime.tryParse(value.toString());
+  if (parsed == null) {
+    return value.toString();
+  }
+
+  final local = parsed.toLocal();
+  final hour = local.hour == 0
+      ? 12
+      : local.hour > 12
+      ? local.hour - 12
+      : local.hour;
+  final minute = local.minute.toString().padLeft(2, '0');
+  final suffix = local.hour >= 12 ? 'PM' : 'AM';
+
+  return '${local.year}-${local.month.toString().padLeft(2, '0')}-'
+      '${local.day.toString().padLeft(2, '0')} $hour:$minute $suffix';
+}
+
+Map<String, dynamic> _asMap(Object? value) {
+  return value is Map<String, dynamic> ? value : <String, dynamic>{};
+}
+
+T? _optionalMap<T>(Object? value, T Function(Map<String, dynamic>) mapper) {
+  if (value is Map<String, dynamic>) {
+    return mapper(value);
+  }
+
+  return null;
+}
+
+List<T> _listOf<T>(Object? value, T Function(Map<String, dynamic>) mapper) {
+  if (value is! List) {
+    return <T>[];
+  }
+
+  return value
+      .whereType<Map<String, dynamic>>()
+      .map(mapper)
+      .toList(growable: false);
+}
+
+String _string(Object? value, [String fallback = '']) {
+  if (value == null) {
+    return fallback;
+  }
+
+  final text = value.toString();
+  return text.isEmpty ? fallback : text;
+}
+
+int? _nullableInt(Object? value) {
+  if (value == null) {
+    return null;
+  }
+
+  if (value is int) {
+    return value;
+  }
+
+  return int.tryParse(value.toString());
+}

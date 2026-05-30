@@ -2,11 +2,13 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../services/api_client.dart';
 import '../../services/auth_session.dart';
+import '../notifications/mobile_notifications_screen.dart';
 import 'student_feedback_screen.dart';
-import 'student_notifications_screen.dart';
+import 'student_live_tracking_screen.dart';
 import 'student_qr_screen.dart';
 
 class StudentDashboardScreen extends StatefulWidget {
@@ -39,11 +41,13 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   String? _submittingActionType;
   bool _isClearingWaitingState = false;
   bool _waitingStatusPollInFlight = false;
+  Set<String> _dismissedCannotWaitKeys = const {};
   Timer? _waitingStatusTimer;
 
   @override
   void initState() {
     super.initState();
+    _loadDismissedCannotWaitKeys();
     _loadInitialDashboard();
     _waitingStatusTimer = Timer.periodic(
       const Duration(seconds: 8),
@@ -76,6 +80,31 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
         'Unable to reach the server. Please check the API connection.',
       );
     }
+  }
+
+  String get _cannotWaitPrefsKey {
+    final userId = widget.session.user['id']?.toString() ?? widget.session.name;
+    return 'student_dashboard_dismissed_cannot_wait_$userId';
+  }
+
+  Future<void> _loadDismissedCannotWaitKeys() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) {
+      return;
+    }
+
+    setState(() {
+      _dismissedCannotWaitKeys =
+          prefs.getStringList(_cannotWaitPrefsKey)?.toSet() ?? <String>{};
+    });
+  }
+
+  Future<void> _dismissCannotWaitNotice(ClosedCannotWaitState state) async {
+    final nextKeys = <String>{..._dismissedCannotWaitKeys, state.noticeKey};
+    setState(() => _dismissedCannotWaitKeys = nextKeys);
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_cannotWaitPrefsKey, nextKeys.toList());
   }
 
   Future<RouteDetailData?> _loadRouteDetail(int busId) async {
@@ -428,7 +457,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   void _openNotificationsScreen() {
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => StudentNotificationsScreen(session: widget.session),
+        builder: (_) => MobileNotificationsScreen(session: widget.session),
       ),
     );
   }
@@ -589,6 +618,14 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
               );
             }
 
+            final visibleCannotWaitState =
+                dashboard.latestClosedCannotWaitState;
+            final shouldShowCannotWait =
+                visibleCannotWaitState != null &&
+                !_dismissedCannotWaitKeys.contains(
+                  visibleCannotWaitState.noticeKey,
+                );
+
             return Stack(
               children: [
                 RefreshIndicator(
@@ -598,16 +635,29 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                     padding: const EdgeInsets.all(20),
                     children: [
                       _StudentHeader(data: dashboard),
+                      if (dashboard.latestClosedCannotWaitState == null) ...[
+                        const SizedBox(height: 16),
+                        _StatusCard(data: dashboard),
+                      ],
                       const SizedBox(height: 16),
-                      _StatusCard(data: dashboard),
-                      const SizedBox(height: 16),
-                      _StudentProfileCard(student: dashboard.student),
-                      const SizedBox(height: 16),
-                      _WaitingStateCard(data: dashboard),
+                      _WaitingStateCard(
+                        data: dashboard,
+                        showCannotWaitNotice: shouldShowCannotWait,
+                        onDismissCannotWait: visibleCannotWaitState == null
+                            ? null
+                            : () => _dismissCannotWaitNotice(
+                                visibleCannotWaitState,
+                              ),
+                        isClearingWaitingState: _isClearingWaitingState,
+                        submittingActionType: _submittingActionType,
+                        onClearWaitingState: _clearWaitingState,
+                      ),
                       if (dashboard.canUseActions) ...[
                         const SizedBox(height: 16),
                         _StudentActionCard(
                           dashboard: dashboard,
+                          session: widget.session,
+                          apiClient: widget.apiClient,
                           routeDetail: _routeDetail,
                           selectedBusId: _selectedBusId,
                           manualFallbackActionType: _manualFallbackActionType,
@@ -619,7 +669,6 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                           onBusChanged: _handleBusChanged,
                           onSubmitAction: _submitWaitingAction,
                           onSubmitManualFallback: _submitManualFallback,
-                          onClearWaitingState: _clearWaitingState,
                           onManualPickupPointChanged: (pickupPointId) {
                             setState(
                               () => _manualPickupPointId = pickupPointId,
@@ -631,8 +680,6 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                       _NextScheduleCard(schedule: dashboard.nextSchedule),
                       const SizedBox(height: 16),
                       _LatestBoardingCard(boarding: dashboard.latestBoarding),
-                      const SizedBox(height: 16),
-                      _AvailableBusesCard(buses: dashboard.availableBuses),
                       const SizedBox(height: 16),
                       _SchedulesCard(schedules: dashboard.visibleSchedules),
                       const SizedBox(height: 16),
@@ -747,6 +794,7 @@ class StudentDashboardData {
 
 class StudentSummary {
   const StudentSummary({
+    required this.barangayId,
     required this.fullName,
     required this.studentIdNumber,
     required this.course,
@@ -757,6 +805,7 @@ class StudentSummary {
     required this.isApproved,
   });
 
+  final int? barangayId;
   final String fullName;
   final String studentIdNumber;
   final String course;
@@ -768,6 +817,7 @@ class StudentSummary {
 
   factory StudentSummary.fromJson(Map<String, dynamic> json) {
     return StudentSummary(
+      barangayId: _nullableInt(json['barangay_id']),
       fullName: _string(json['full_name'], 'Student'),
       studentIdNumber: _string(json['student_id_number'], 'N/A'),
       course: _string(json['course'], 'N/A'),
@@ -784,6 +834,7 @@ class StudentSummary {
     required bool isApproved,
   }) {
     return StudentSummary(
+      barangayId: barangayId,
       fullName: fullName,
       studentIdNumber: studentIdNumber,
       course: course,
@@ -841,6 +892,10 @@ class ClosedCannotWaitState {
   final String busName;
   final String pickupPointName;
   final String driverRespondedAt;
+
+  String get noticeKey {
+    return '$busName|$pickupPointName|$driverRespondedAt';
+  }
 
   factory ClosedCannotWaitState.fromJson(Map<String, dynamic> json) {
     return ClosedCannotWaitState(
@@ -1114,7 +1169,7 @@ class _StatusCard extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 4),
-                  Text('Approval: ${data.approvalStatus}'),
+                  Text(data.statusMessage),
                 ],
               ),
             ),
@@ -1125,31 +1180,22 @@ class _StatusCard extends StatelessWidget {
   }
 }
 
-class _StudentProfileCard extends StatelessWidget {
-  const _StudentProfileCard({required this.student});
-
-  final StudentSummary student;
-
-  @override
-  Widget build(BuildContext context) {
-    return _SectionCard(
-      title: 'Student Summary',
-      icon: Icons.badge_outlined,
-      children: [
-        _InfoRow(label: 'Student ID', value: student.studentIdNumber),
-        _InfoRow(label: 'Course', value: student.course),
-        _InfoRow(label: 'Year Level', value: student.yearLevel),
-        _InfoRow(label: 'Email', value: student.email),
-        _InfoRow(label: 'Contact', value: student.contactNumber),
-      ],
-    );
-  }
-}
-
 class _WaitingStateCard extends StatelessWidget {
-  const _WaitingStateCard({required this.data});
+  const _WaitingStateCard({
+    required this.data,
+    required this.showCannotWaitNotice,
+    required this.onDismissCannotWait,
+    required this.isClearingWaitingState,
+    required this.submittingActionType,
+    required this.onClearWaitingState,
+  });
 
   final StudentDashboardData data;
+  final bool showCannotWaitNotice;
+  final VoidCallback? onDismissCannotWait;
+  final bool isClearingWaitingState;
+  final String? submittingActionType;
+  final VoidCallback onClearWaitingState;
 
   @override
   Widget build(BuildContext context) {
@@ -1164,32 +1210,73 @@ class _WaitingStateCard extends StatelessWidget {
           _InfoRow(label: 'Action', value: waitingState.actionLabel),
           _InfoRow(label: 'Bus', value: waitingState.busName),
           _InfoRow(label: 'Pickup Point', value: waitingState.pickupPointName),
-          _InfoRow(
-            label: 'Driver Response',
-            value: waitingState.driverResponseLabel,
-          ),
           _InfoRow(label: 'Requested At', value: waitingState.requestedAt),
+          const SizedBox(height: 6),
+          OutlinedButton.icon(
+            onPressed: isClearingWaitingState || submittingActionType != null
+                ? null
+                : onClearWaitingState,
+            icon: isClearingWaitingState
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.close),
+            label: Text(
+              isClearingWaitingState ? 'Clearing...' : 'Clear Current Request',
+            ),
+          ),
         ],
       );
     }
 
-    if (cannotWaitState != null) {
-      return _SectionCard(
-        title: 'Driver Response',
-        icon: Icons.warning_amber_outlined,
-        children: [
-          const Text('The driver cannot wait for the current active trip.'),
-          const SizedBox(height: 10),
-          _InfoRow(label: 'Bus', value: cannotWaitState.busName),
-          _InfoRow(
-            label: 'Pickup Point',
-            value: cannotWaitState.pickupPointName,
+    if (cannotWaitState != null && showCannotWaitNotice) {
+      return Card(
+        color: Colors.orange.shade50,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.warning_amber_outlined,
+                    color: Colors.orange.shade800,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Driver Cannot Wait',
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Dismiss',
+                    onPressed: onDismissCannotWait,
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              const Text('The driver cannot wait for the current active trip.'),
+              const SizedBox(height: 12),
+              _InfoRow(label: 'Bus', value: cannotWaitState.busName),
+              _InfoRow(
+                label: 'Pickup Point',
+                value: cannotWaitState.pickupPointName,
+              ),
+              _InfoRow(
+                label: 'Responded At',
+                value: cannotWaitState.driverRespondedAt,
+              ),
+            ],
           ),
-          _InfoRow(
-            label: 'Responded At',
-            value: cannotWaitState.driverRespondedAt,
-          ),
-        ],
+        ),
       );
     }
 
@@ -1204,6 +1291,8 @@ class _WaitingStateCard extends StatelessWidget {
 class _StudentActionCard extends StatelessWidget {
   const _StudentActionCard({
     required this.dashboard,
+    required this.session,
+    required this.apiClient,
     required this.routeDetail,
     required this.selectedBusId,
     required this.manualFallbackActionType,
@@ -1215,11 +1304,12 @@ class _StudentActionCard extends StatelessWidget {
     required this.onBusChanged,
     required this.onSubmitAction,
     required this.onSubmitManualFallback,
-    required this.onClearWaitingState,
     required this.onManualPickupPointChanged,
   });
 
   final StudentDashboardData dashboard;
+  final AuthSessionData session;
+  final ApiClient apiClient;
   final RouteDetailData? routeDetail;
   final int? selectedBusId;
   final String? manualFallbackActionType;
@@ -1231,17 +1321,22 @@ class _StudentActionCard extends StatelessWidget {
   final ValueChanged<int?> onBusChanged;
   final ValueChanged<String> onSubmitAction;
   final ValueChanged<String> onSubmitManualFallback;
-  final VoidCallback onClearWaitingState;
   final ValueChanged<int?> onManualPickupPointChanged;
 
   @override
   Widget build(BuildContext context) {
-    final hasActiveState = dashboard.activeWaitingState != null;
     final route = routeDetail;
+    BusSummary? selectedBus;
+    for (final bus in dashboard.availableBuses) {
+      if (bus.id == selectedBusId) {
+        selectedBus = bus;
+        break;
+      }
+    }
 
     return _SectionCard(
-      title: 'Wait Actions',
-      icon: Icons.touch_app_outlined,
+      title: "Today's Ride",
+      icon: Icons.directions_bus_filled_outlined,
       children: [
         if (dashboard.availableBuses.isEmpty)
           Text(
@@ -1255,6 +1350,7 @@ class _StudentActionCard extends StatelessWidget {
               labelText: 'Available Buses',
               prefixIcon: Icon(Icons.directions_bus_outlined),
             ),
+            isExpanded: true,
             hint: const Text('Select Bus'),
             items: [
               const DropdownMenuItem<int?>(
@@ -1274,89 +1370,76 @@ class _StudentActionCard extends StatelessWidget {
           const SizedBox(height: 12),
           if (selectedBusId == null)
             Text(
-              'Select a bus before using Wait Request or I\'m Here.',
+              'Select a bus to view live tracking and actions.',
               style: TextStyle(color: Colors.grey.shade700),
             )
-          else if (isLoadingRouteDetail)
-            const LinearProgressIndicator()
-          else if (routeDetailError != null)
-            Text(
-              routeDetailError!,
-              style: TextStyle(color: Colors.red.shade700),
-            )
-          else if (route != null) ...[
-            Text(
-              '${route.routeName} - ${route.pickupPoints.length} pickup point(s)',
-              style: TextStyle(color: Colors.grey.shade700),
+          else ...[
+            StudentLiveTrackingPreview(
+              session: session,
+              apiClient: apiClient,
+              barangayId: dashboard.student.barangayId,
+              selectedBusId: selectedBusId!,
+              fallbackBusName: selectedBus?.busName,
+              fallbackRouteName: selectedBus?.routeName ?? route?.routeName,
             ),
             const SizedBox(height: 14),
-            if (route.pickupPoints.isEmpty)
+            if (isLoadingRouteDetail)
+              const LinearProgressIndicator()
+            else if (routeDetailError != null)
               Text(
-                'No pickup points are available yet for this bus route.',
-                style: TextStyle(color: Colors.orange.shade800),
+                routeDetailError!,
+                style: TextStyle(color: Colors.red.shade700),
               )
-            else ...[
-              _ActionButton(
-                icon: Icons.place_outlined,
-                label: "I'm Here",
-                actionType: 'im_here',
-                isLoading: submittingActionType == 'im_here',
-                isDisabled:
-                    submittingActionType != null || isClearingWaitingState,
-                onPressed: onSubmitAction,
+            else if (route != null) ...[
+              Text(
+                '${route.routeName} - ${route.pickupPoints.length} pickup point(s)',
+                style: TextStyle(color: Colors.grey.shade700),
               ),
-              const SizedBox(height: 10),
-              _ActionButton(
-                icon: Icons.front_hand_outlined,
-                label: 'Wait Request',
-                actionType: 'wait_request',
-                isLoading: submittingActionType == 'wait_request',
-                isDisabled:
-                    submittingActionType != null || isClearingWaitingState,
-                onPressed: onSubmitAction,
-              ),
-              if (manualFallbackActionType != null) ...[
-                const SizedBox(height: 14),
-                _ManualFallbackPicker(
-                  actionType: manualFallbackActionType!,
-                  routeDetail: route,
-                  selectedPickupPointId: manualPickupPointId,
-                  isSubmitting:
-                      submittingActionType == manualFallbackActionType,
-                  onPickupPointChanged: onManualPickupPointChanged,
-                  onSubmit: onSubmitManualFallback,
+              const SizedBox(height: 14),
+              if (route.pickupPoints.isEmpty)
+                Text(
+                  'No pickup points are available yet for this bus route.',
+                  style: TextStyle(color: Colors.orange.shade800),
+                )
+              else ...[
+                _ActionButton(
+                  icon: Icons.place_outlined,
+                  label: "I'm Here",
+                  actionType: 'im_here',
+                  isLoading: submittingActionType == 'im_here',
+                  isDisabled:
+                      submittingActionType != null || isClearingWaitingState,
+                  onPressed: onSubmitAction,
                 ),
+                const SizedBox(height: 10),
+                _ActionButton(
+                  icon: Icons.front_hand_outlined,
+                  label: 'Wait Request',
+                  actionType: 'wait_request',
+                  isLoading: submittingActionType == 'wait_request',
+                  isDisabled:
+                      submittingActionType != null || isClearingWaitingState,
+                  onPressed: onSubmitAction,
+                ),
+                if (manualFallbackActionType != null) ...[
+                  const SizedBox(height: 14),
+                  _ManualFallbackPicker(
+                    actionType: manualFallbackActionType!,
+                    routeDetail: route,
+                    selectedPickupPointId: manualPickupPointId,
+                    isSubmitting:
+                        submittingActionType == manualFallbackActionType,
+                    onPickupPointChanged: onManualPickupPointChanged,
+                    onSubmit: onSubmitManualFallback,
+                  ),
+                ],
               ],
-            ],
-          ],
-          if (selectedBusId != null &&
-              !isLoadingRouteDetail &&
-              routeDetailError == null &&
-              route == null) ...[
-            Text(
-              'Pickup point actions are not available yet for this bus.',
-              style: TextStyle(color: Colors.grey.shade700),
-            ),
-          ],
-          if (hasActiveState) ...[
-            const SizedBox(height: 14),
-            OutlinedButton.icon(
-              onPressed: isClearingWaitingState || submittingActionType != null
-                  ? null
-                  : onClearWaitingState,
-              icon: isClearingWaitingState
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.close),
-              label: Text(
-                isClearingWaitingState
-                    ? 'Clearing...'
-                    : 'Clear Current Request',
+            ] else ...[
+              Text(
+                'Pickup point actions are not available yet for this bus.',
+                style: TextStyle(color: Colors.grey.shade700),
               ),
-            ),
+            ],
           ],
         ],
       ],
@@ -1547,36 +1630,6 @@ class _LatestBoardingCard extends StatelessWidget {
         _InfoRow(label: 'Bus', value: value.busName),
         _InfoRow(label: 'Route', value: value.routeName),
         _InfoRow(label: 'Pickup Point', value: value.pickupPointName),
-      ],
-    );
-  }
-}
-
-class _AvailableBusesCard extends StatelessWidget {
-  const _AvailableBusesCard({required this.buses});
-
-  final List<BusSummary> buses;
-
-  @override
-  Widget build(BuildContext context) {
-    if (buses.isEmpty) {
-      return const _EmptyCard(
-        title: 'Available Buses',
-        icon: Icons.directions_bus_outlined,
-        message: 'No available buses are listed.',
-      );
-    }
-
-    return _SectionCard(
-      title: 'Available Buses',
-      icon: Icons.directions_bus_outlined,
-      children: [
-        for (final bus in buses)
-          _ListTileSummary(
-            title: bus.busName,
-            subtitle: '${bus.plateNumber} - ${bus.routeName}',
-            trailing: bus.status,
-          ),
       ],
     );
   }
