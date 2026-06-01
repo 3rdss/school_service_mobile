@@ -243,11 +243,7 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
                       const SizedBox(height: 16),
                       _ChildStatusCard(data: dashboard),
                       const SizedBox(height: 16),
-                      _LinkedChildCard(student: dashboard.linkedStudent),
-                      const SizedBox(height: 16),
                       _CurrentChildRequestCard(data: dashboard),
-                      const SizedBox(height: 16),
-                      _BusTripCard(summary: dashboard.busTripSummary),
                       if (dashboard.canShowLiveTracking) ...[
                         const SizedBox(height: 16),
                         _ParentLiveTrackingCard(
@@ -258,11 +254,15 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
                         ),
                       ],
                       const SizedBox(height: 16),
+                      _BusTripCard(summary: dashboard.busTripSummary),
+                      const SizedBox(height: 16),
                       _LatestBoardingCard(boarding: dashboard.latestBoarding),
                       const SizedBox(height: 16),
                       _AnnouncementsCard(
                         announcements: dashboard.announcements,
                       ),
+                      const SizedBox(height: 16),
+                      _LinkedChildCard(student: dashboard.linkedStudent),
                     ],
                   ),
                 ),
@@ -701,6 +701,9 @@ class _ChildStatusCard extends StatelessWidget {
     final color = _statusColor(status, data.dashboard.canMonitor);
 
     return Card(
+      color: status.toLowerCase().contains('cannot')
+          ? Colors.orange.shade50
+          : null,
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Row(
@@ -775,11 +778,15 @@ class _CurrentChildRequestCard extends StatelessWidget {
         title: 'Child Request',
         icon: Icons.front_hand_outlined,
         children: [
-          _InfoRow(label: 'Action', value: waitingState.actionLabel),
+          _StatusLine(
+            icon: Icons.check_circle_outline,
+            color: Colors.green.shade700,
+            title: waitingState.actionLabel,
+          ),
+          const SizedBox(height: 12),
           _InfoRow(label: 'Bus', value: waitingState.busName),
-          _InfoRow(label: 'Pickup Point', value: waitingState.pickupPointName),
-          _InfoRow(label: 'Driver', value: waitingState.driverResponseLabel),
-          _InfoRow(label: 'Requested At', value: waitingState.requestedAt),
+          _InfoRow(label: 'Pickup point', value: waitingState.pickupPointName),
+          _InfoRow(label: 'Requested', value: waitingState.requestedAt),
         ],
       );
     }
@@ -828,7 +835,7 @@ class _CurrentChildRequestCard extends StatelessWidget {
     return const _EmptyCard(
       title: 'Child Request',
       icon: Icons.front_hand_outlined,
-      message: 'No active wait request or pickup-point status.',
+      message: 'No active wait request or pickup-point status right now.',
     );
   }
 }
@@ -857,7 +864,7 @@ class _BusTripCard extends StatelessWidget {
         _InfoRow(label: 'Plate', value: data.plateNumber),
         _InfoRow(label: 'Route', value: data.routeName),
         _InfoRow(label: 'Driver', value: data.driverName),
-        _InfoRow(label: 'Trip', value: data.tripStatus),
+        _InfoRow(label: 'Trip status', value: data.tripStatus),
         if (data.tripDirection.isNotEmpty)
           _InfoRow(label: 'Direction', value: data.tripDirection),
       ],
@@ -925,10 +932,10 @@ class _LatestBoardingCard extends StatelessWidget {
       icon: Icons.confirmation_number_outlined,
       children: [
         _InfoRow(label: 'Status', value: data.boardingStatus),
-        _InfoRow(label: 'Boarded At', value: data.boardedAt),
+        _InfoRow(label: 'Boarded', value: data.boardedAt),
         _InfoRow(label: 'Bus', value: data.busName),
         _InfoRow(label: 'Route', value: data.routeName),
-        _InfoRow(label: 'Pickup Point', value: data.pickupPointName),
+        _InfoRow(label: 'Pickup point', value: data.pickupPointName),
       ],
     );
   }
@@ -1035,25 +1042,77 @@ class _InfoRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 112,
-            child: Text(
-              label,
-              style: TextStyle(
-                color: Colors.grey.shade700,
-                fontWeight: FontWeight.w600,
-              ),
+    final displayValue = value.isEmpty ? 'N/A' : value;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final labelStyle = TextStyle(
+          color: Colors.grey.shade700,
+          fontWeight: FontWeight.w600,
+        );
+
+        if (constraints.maxWidth < 340) {
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: labelStyle),
+                const SizedBox(height: 2),
+                Text(displayValue),
+              ],
             ),
+          );
+        }
+
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(width: 116, child: Text(label, style: labelStyle)),
+              const SizedBox(width: 8),
+              Expanded(child: Text(displayValue)),
+            ],
           ),
-          const SizedBox(width: 8),
-          Expanded(child: Text(value.isEmpty ? 'N/A' : value)),
-        ],
-      ),
+        );
+      },
+    );
+  }
+}
+
+class _StatusLine extends StatelessWidget {
+  const _StatusLine({
+    required this.icon,
+    required this.color,
+    required this.title,
+  });
+
+  final IconData icon;
+  final Color color;
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, color: color),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: Theme.of(
+                  context,
+                ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
@@ -1073,34 +1132,52 @@ class _ListTileSummary extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Column(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final textBlock = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 3),
+              Text(subtitle, style: TextStyle(color: Colors.grey.shade700)),
+            ],
+          );
+
+          if (trailing.isEmpty || constraints.maxWidth < 420) {
+            return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  title,
-                  style: const TextStyle(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 3),
-                Text(subtitle, style: TextStyle(color: Colors.grey.shade700)),
+                textBlock,
+                if (trailing.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    trailing,
+                    style: TextStyle(
+                      color: Colors.grey.shade700,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
               ],
-            ),
-          ),
-          if (trailing.isNotEmpty) ...[
-            const SizedBox(width: 12),
-            Text(
-              trailing,
-              textAlign: TextAlign.end,
-              style: TextStyle(
-                color: Colors.grey.shade700,
-                fontWeight: FontWeight.w600,
+            );
+          }
+
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: textBlock),
+              const SizedBox(width: 12),
+              Text(
+                trailing,
+                textAlign: TextAlign.end,
+                style: TextStyle(
+                  color: Colors.grey.shade700,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-            ),
-          ],
-        ],
+            ],
+          );
+        },
       ),
     );
   }
@@ -1227,8 +1304,31 @@ String _dateLabel(Object? value) {
   final minute = local.minute.toString().padLeft(2, '0');
   final suffix = local.hour >= 12 ? 'PM' : 'AM';
 
-  return '${local.year}-${local.month.toString().padLeft(2, '0')}-'
-      '${local.day.toString().padLeft(2, '0')} $hour:$minute $suffix';
+  return '${_monthName(local.month)} ${local.day}, ${local.year} '
+      '$hour:$minute $suffix';
+}
+
+String _monthName(int month) {
+  const names = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+
+  if (month < 1 || month > names.length) {
+    return '';
+  }
+
+  return names[month - 1];
 }
 
 Map<String, dynamic> _asMap(Object? value) {

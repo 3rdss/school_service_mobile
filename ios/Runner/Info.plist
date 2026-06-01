@@ -17,7 +17,9 @@
 	<key>CFBundleName</key>
 	<string>school_service_mobile</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Location is used only when submitting Wait Request or I'm Here actions.</string>
+	<string>Location is used for student pickup actions and driver live trip updates while using the app.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Camera access is used by drivers to scan student QR codes for boarding validation.</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

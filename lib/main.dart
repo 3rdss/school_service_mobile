@@ -1,10 +1,39 @@
+import 'dart:async';
+import 'dart:ui';
+
+import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'src/features/auth/login_screen.dart';
 import 'src/features/home/role_home_screen.dart';
+import 'src/features/notifications/mobile_notifications_screen.dart';
 import 'src/services/auth_session.dart';
+import 'src/services/mobile_fcm_service.dart';
+
+final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  FlutterError.onError = (details) {
+    FlutterError.presentError(details);
+    debugPrint('[Startup] Flutter error: ${details.exception}');
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    debugPrint('[Startup] Unhandled platform error: $error');
+    return true;
+  };
+
+  try {
+    if (_supportsNativeFcm) {
+      FirebaseMessaging.onBackgroundMessage(mobileFcmBackgroundHandler);
+    }
+  } catch (exception) {
+    debugPrint(
+      '[Startup] FCM background handler registration failed: $exception',
+    );
+  }
+
   runApp(const SchoolServiceApp());
 }
 
@@ -18,6 +47,7 @@ class SchoolServiceApp extends StatelessWidget {
     return MaterialApp(
       title: 'School Service',
       debugShowCheckedModeBanner: false,
+      navigatorKey: appNavigatorKey,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: seedColor),
         inputDecorationTheme: InputDecorationTheme(
@@ -49,41 +79,96 @@ class AuthGate extends StatefulWidget {
 
 class _AuthGateState extends State<AuthGate> {
   final _authSession = AuthSession();
+  late final MobileFcmService _mobileFcmService;
   AuthSessionData? _session;
   bool _isLoading = true;
 
   @override
   void initState() {
     super.initState();
+    _mobileFcmService = MobileFcmService(
+      onNotificationTap: _handleNotificationTap,
+    );
     _restoreSession();
   }
 
+  @override
+  void dispose() {
+    _mobileFcmService.dispose();
+    super.dispose();
+  }
+
   Future<void> _restoreSession() async {
-    final savedSession = await _authSession.load();
+    AuthSessionData? savedSession;
+    try {
+      savedSession = await _authSession.load().timeout(
+        const Duration(seconds: 3),
+      );
+    } catch (exception) {
+      debugPrint('[Startup] Saved session load failed: $exception');
+      await _authSession.clear();
+      if (mounted) {
+        setState(() {
+          _session = null;
+          _isLoading = false;
+        });
+      }
+      return;
+    }
 
     if (savedSession == null) {
-      setState(() => _isLoading = false);
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
       return;
     }
 
     try {
-      final refreshed = await _authSession.refreshMe(savedSession.token);
+      final refreshed = await _authSession
+          .refreshMe(savedSession.token)
+          .timeout(const Duration(seconds: 8));
+      if (!mounted) {
+        return;
+      }
       setState(() {
         _session = refreshed;
         _isLoading = false;
       });
-    } catch (_) {
-      setState(() => _isLoading = false);
+      unawaited(_mobileFcmService.activate(refreshed));
+    } catch (exception) {
+      debugPrint('[Startup] Session restore failed: $exception');
+      await _authSession.clear();
+      if (mounted) {
+        setState(() {
+          _session = null;
+          _isLoading = false;
+        });
+      }
     }
   }
 
   Future<void> _logout() async {
     final token = _session?.token;
     if (token != null) {
+      await _mobileFcmService.unregister(token);
       await _authSession.logout(token);
     }
 
     setState(() => _session = null);
+  }
+
+  void _handleNotificationTap(Map<String, dynamic> data) {
+    final session = _session;
+    final navigator = appNavigatorKey.currentState;
+    if (session == null || navigator == null) {
+      return;
+    }
+
+    navigator.push(
+      MaterialPageRoute(
+        builder: (_) => MobileNotificationsScreen(session: session),
+      ),
+    );
   }
 
   @override
@@ -99,7 +184,19 @@ class _AuthGateState extends State<AuthGate> {
 
     return LoginScreen(
       authSession: _authSession,
-      onLoggedIn: (session) => setState(() => _session = session),
+      onLoggedIn: (session) {
+        setState(() => _session = session);
+        unawaited(_mobileFcmService.activate(session));
+      },
     );
   }
+}
+
+bool get _supportsNativeFcm {
+  if (kIsWeb) {
+    return false;
+  }
+
+  return defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS;
 }

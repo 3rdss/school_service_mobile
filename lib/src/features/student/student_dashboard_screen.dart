@@ -325,8 +325,14 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
       throw StudentDashboardException(response.message);
     } on StudentDashboardException catch (exception) {
       _showMessage(exception.message);
-    } catch (_) {
-      _showMessage('Unable to submit this action right now.');
+    } on ApiClientException catch (exception) {
+      _showMessage(exception.message);
+    } on TimeoutException {
+      _showMessage(
+        'Location took too long to respond. Please try again near your pickup point.',
+      );
+    } catch (exception) {
+      _showMessage(_friendlyActionError(exception));
     } finally {
       if (mounted) {
         setState(() => _submittingActionType = null);
@@ -374,8 +380,14 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
       _showMessage(_successMessage(response.body, actionType));
     } on StudentDashboardException catch (exception) {
       _showMessage(exception.message);
-    } catch (_) {
-      _showMessage('Unable to submit the selected pickup point right now.');
+    } on ApiClientException catch (exception) {
+      _showMessage(exception.message);
+    } on TimeoutException {
+      _showMessage(
+        'Location took too long to respond. Please try again near your pickup point.',
+      );
+    } catch (exception) {
+      _showMessage(_friendlyActionError(exception));
     } finally {
       if (mounted) {
         setState(() => _submittingActionType = null);
@@ -625,6 +637,10 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                 !_dismissedCannotWaitKeys.contains(
                   visibleCannotWaitState.noticeKey,
                 );
+            final shouldShowTopStatusCard =
+                dashboard.activeWaitingState == null &&
+                dashboard.latestClosedCannotWaitState == null &&
+                !_isGenericNoRequestStatus(dashboard);
 
             return Stack(
               children: [
@@ -635,7 +651,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                     padding: const EdgeInsets.all(20),
                     children: [
                       _StudentHeader(data: dashboard),
-                      if (dashboard.latestClosedCannotWaitState == null) ...[
+                      if (shouldShowTopStatusCard) ...[
                         const SizedBox(height: 16),
                         _StatusCard(data: dashboard),
                       ],
@@ -852,6 +868,7 @@ class WaitingStateSummary {
     required this.actionLabel,
     required this.busName,
     required this.pickupPointName,
+    required this.driverResponse,
     required this.driverResponseLabel,
     required this.requestedAt,
   });
@@ -859,8 +876,11 @@ class WaitingStateSummary {
   final String actionLabel;
   final String busName;
   final String pickupPointName;
+  final String driverResponse;
   final String driverResponseLabel;
   final String requestedAt;
+
+  bool get hasDriverResponse => driverResponse.isNotEmpty;
 
   factory WaitingStateSummary.fromJson(Map<String, dynamic> json) {
     final bus = _asMap(json['bus']);
@@ -873,11 +893,12 @@ class WaitingStateSummary {
         pickupPoint['pickup_point_name'],
         'No pickup point selected',
       ),
+      driverResponse: _string(json['driver_response']),
       driverResponseLabel: _string(
         json['driver_response_label'],
         'No response yet',
       ),
-      requestedAt: _string(json['requested_at'], 'N/A'),
+      requestedAt: _readableDateTime(json['requested_at'], fallback: 'N/A'),
     );
   }
 }
@@ -887,21 +908,24 @@ class ClosedCannotWaitState {
     required this.busName,
     required this.pickupPointName,
     required this.driverRespondedAt,
+    required this.noticeKey,
   });
 
   final String busName;
   final String pickupPointName;
   final String driverRespondedAt;
-
-  String get noticeKey {
-    return '$busName|$pickupPointName|$driverRespondedAt';
-  }
+  final String noticeKey;
 
   factory ClosedCannotWaitState.fromJson(Map<String, dynamic> json) {
+    final rawRespondedAt = _string(json['driver_responded_at']);
+    final timestamp = _string(json['driver_responded_at_timestamp']);
+    final id = _string(json['id']);
+
     return ClosedCannotWaitState(
       busName: _string(json['bus_name'], 'N/A'),
       pickupPointName: _string(json['pickup_point_name'], 'N/A'),
-      driverRespondedAt: _string(json['driver_responded_at'], 'N/A'),
+      driverRespondedAt: _readableDateTime(rawRespondedAt, fallback: 'N/A'),
+      noticeKey: '$id|$timestamp|$rawRespondedAt',
     );
   }
 }
@@ -924,7 +948,10 @@ class BoardingSummary {
   factory BoardingSummary.fromJson(Map<String, dynamic> json) {
     return BoardingSummary(
       boardingStatus: _string(json['boarding_status'], 'N/A'),
-      boardedAtLabel: _string(json['boarded_at_label'], 'N/A'),
+      boardedAtLabel: _readableDateTime(
+        json['boarded_at_label'] ?? json['boarded_at'],
+        fallback: 'N/A',
+      ),
       busName: _string(json['bus_name'], 'N/A'),
       routeName: _string(json['route_name'], 'N/A'),
       pickupPointName: _string(json['pickup_point_name'], 'N/A'),
@@ -1202,36 +1229,10 @@ class _WaitingStateCard extends StatelessWidget {
     final waitingState = data.activeWaitingState;
     final cannotWaitState = data.latestClosedCannotWaitState;
 
-    if (waitingState != null) {
-      return _SectionCard(
-        title: 'Current Request',
-        icon: Icons.front_hand_outlined,
-        children: [
-          _InfoRow(label: 'Action', value: waitingState.actionLabel),
-          _InfoRow(label: 'Bus', value: waitingState.busName),
-          _InfoRow(label: 'Pickup Point', value: waitingState.pickupPointName),
-          _InfoRow(label: 'Requested At', value: waitingState.requestedAt),
-          const SizedBox(height: 6),
-          OutlinedButton.icon(
-            onPressed: isClearingWaitingState || submittingActionType != null
-                ? null
-                : onClearWaitingState,
-            icon: isClearingWaitingState
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.close),
-            label: Text(
-              isClearingWaitingState ? 'Clearing...' : 'Clear Current Request',
-            ),
-          ),
-        ],
-      );
-    }
-
-    if (cannotWaitState != null && showCannotWaitNotice) {
+    if (cannotWaitState != null &&
+        showCannotWaitNotice &&
+        (waitingState == null ||
+            waitingState.driverResponse == 'cannot_wait')) {
       return Card(
         color: Colors.orange.shade50,
         child: Padding(
@@ -1264,6 +1265,11 @@ class _WaitingStateCard extends StatelessWidget {
               ),
               const SizedBox(height: 10),
               const Text('The driver cannot wait for the current active trip.'),
+              const SizedBox(height: 4),
+              Text(
+                'Your latest request was closed by the driver.',
+                style: TextStyle(color: Colors.grey.shade800),
+              ),
               const SizedBox(height: 12),
               _InfoRow(label: 'Bus', value: cannotWaitState.busName),
               _InfoRow(
@@ -1277,6 +1283,90 @@ class _WaitingStateCard extends StatelessWidget {
             ],
           ),
         ),
+      );
+    }
+
+    if (waitingState != null) {
+      final isCannotWait = waitingState.driverResponse == 'cannot_wait';
+
+      return _SectionCard(
+        title: 'Current Request',
+        icon: Icons.front_hand_outlined,
+        children: [
+          _InfoRow(label: 'Action', value: waitingState.actionLabel),
+          _InfoRow(label: 'Bus', value: waitingState.busName),
+          _InfoRow(label: 'Pickup Point', value: waitingState.pickupPointName),
+          _InfoRow(label: 'Requested At', value: waitingState.requestedAt),
+          if (waitingState.hasDriverResponse) ...[
+            const SizedBox(height: 8),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: isCannotWait
+                    ? Colors.orange.shade50
+                    : Colors.green.shade50,
+                border: Border.all(
+                  color: isCannotWait
+                      ? Colors.orange.shade100
+                      : Colors.green.shade100,
+                ),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      isCannotWait
+                          ? Icons.warning_amber_outlined
+                          : Icons.schedule_outlined,
+                      color: isCannotWait
+                          ? Colors.orange.shade800
+                          : Colors.green.shade800,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            isCannotWait
+                                ? 'Driver Cannot Wait'
+                                : 'Driver Response',
+                            style: Theme.of(context).textTheme.titleSmall
+                                ?.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            isCannotWait
+                                ? 'Your latest request was closed by the driver.'
+                                : waitingState.driverResponseLabel,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 6),
+          OutlinedButton.icon(
+            onPressed: isClearingWaitingState || submittingActionType != null
+                ? null
+                : onClearWaitingState,
+            icon: isClearingWaitingState
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.close),
+            label: Text(
+              isClearingWaitingState ? 'Clearing...' : 'Clear Current Request',
+            ),
+          ),
+        ],
       );
     }
 
@@ -1654,16 +1744,107 @@ class _SchedulesCard extends StatelessWidget {
       title: 'Schedules',
       icon: Icons.schedule_outlined,
       children: [
-        for (final schedule in schedules)
-          _ListTileSummary(
-            title: schedule.scheduleName,
-            subtitle:
-                '${schedule.departureTimeLabel} - ${schedule.arrivalTimeLabel}\n${schedule.tripDirectionLabel}',
-            trailing: schedule.days.isEmpty
-                ? 'No days'
-                : schedule.days.join(', '),
-          ),
+        for (final schedule in schedules) _ScheduleItem(schedule: schedule),
       ],
+    );
+  }
+}
+
+class _ScheduleItem extends StatelessWidget {
+  const _ScheduleItem({required this.schedule});
+
+  final ScheduleSummary schedule;
+
+  @override
+  Widget build(BuildContext context) {
+    final days = schedule.days;
+    final timeLabel =
+        '${schedule.departureTimeLabel} - ${schedule.arrivalTimeLabel}';
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Colors.green.shade50.withValues(alpha: 0.45),
+          border: Border.all(color: Colors.green.shade100),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                schedule.scheduleName,
+                softWrap: true,
+                overflow: TextOverflow.visible,
+                style: Theme.of(
+                  context,
+                ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  _InfoChip(icon: Icons.access_time, label: timeLabel),
+                  _InfoChip(
+                    icon: Icons.swap_vert,
+                    label: schedule.tripDirectionLabel,
+                  ),
+                ],
+              ),
+              if (schedule.routeName.isNotEmpty &&
+                  schedule.routeName != 'No route assigned') ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Route: ${schedule.routeName}',
+                  softWrap: true,
+                  style: TextStyle(color: Colors.grey.shade700),
+                ),
+              ],
+              const SizedBox(height: 8),
+              if (days.isEmpty)
+                Text(
+                  'No days set',
+                  style: TextStyle(color: Colors.grey.shade700),
+                )
+              else
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final day in days)
+                      Chip(
+                        label: Text(day),
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        padding: EdgeInsets.zero,
+                      ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _InfoChip extends StatelessWidget {
+  const _InfoChip({required this.icon, required this.label});
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Chip(
+      avatar: Icon(icon, size: 16),
+      label: Text(label),
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      padding: EdgeInsets.zero,
     );
   }
 }
@@ -1807,34 +1988,68 @@ class _ListTileSummary extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Column(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final useStackedLayout = constraints.maxWidth < 420;
+
+          final mainContent = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 3),
+              Text(
+                subtitle,
+                softWrap: true,
+                style: TextStyle(color: Colors.grey.shade700),
+              ),
+            ],
+          );
+
+          if (trailing.isEmpty) {
+            return mainContent;
+          }
+
+          if (useStackedLayout) {
+            return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                mainContent,
+                const SizedBox(height: 6),
                 Text(
-                  title,
-                  style: const TextStyle(fontWeight: FontWeight.w700),
+                  trailing,
+                  softWrap: true,
+                  style: TextStyle(
+                    color: Colors.grey.shade700,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-                const SizedBox(height: 3),
-                Text(subtitle, style: TextStyle(color: Colors.grey.shade700)),
               ],
-            ),
-          ),
-          if (trailing.isNotEmpty) ...[
-            const SizedBox(width: 12),
-            Text(
-              trailing,
-              textAlign: TextAlign.end,
-              style: TextStyle(
-                color: Colors.grey.shade700,
-                fontWeight: FontWeight.w600,
+            );
+          }
+
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: mainContent),
+              const SizedBox(width: 12),
+              Flexible(
+                flex: 0,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 148),
+                  child: Text(
+                    trailing,
+                    textAlign: TextAlign.end,
+                    softWrap: true,
+                    style: TextStyle(
+                      color: Colors.grey.shade700,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
               ),
-            ),
-          ],
-        ],
+            ],
+          );
+        },
       ),
     );
   }
@@ -1957,4 +2172,62 @@ double? _double(Object? value) {
   }
 
   return double.tryParse(value.toString());
+}
+
+String _friendlyActionError(Object exception) {
+  final message = exception.toString().replaceFirst('Exception: ', '').trim();
+
+  if (message.isEmpty) {
+    return 'Unable to finish this action. Please check your location and try again.';
+  }
+
+  final normalized = message.toLowerCase();
+  if (normalized.contains('location') ||
+      normalized.contains('permission') ||
+      normalized.contains('gps') ||
+      normalized.contains('position')) {
+    return message;
+  }
+
+  return 'Unable to finish this action. Please check your location and try again.';
+}
+
+bool _isGenericNoRequestStatus(StudentDashboardData data) {
+  return data.currentStatus.trim().toLowerCase() == 'no active request' &&
+      data.statusMessage.trim().toLowerCase() ==
+          'student waiting-state status is available.';
+}
+
+String _readableDateTime(Object? value, {String fallback = ''}) {
+  final text = value?.toString().trim() ?? '';
+  if (text.isEmpty) {
+    return fallback;
+  }
+
+  final parsed = DateTime.tryParse(text);
+  if (parsed == null) {
+    return text;
+  }
+
+  final local = parsed.toLocal();
+  const months = <String>[
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+  final hour12 = local.hour % 12 == 0 ? 12 : local.hour % 12;
+  final minute = local.minute.toString().padLeft(2, '0');
+  final period = local.hour >= 12 ? 'PM' : 'AM';
+
+  return '${months[local.month - 1]} ${local.day}, ${local.year} '
+      '$hour12:$minute $period';
 }

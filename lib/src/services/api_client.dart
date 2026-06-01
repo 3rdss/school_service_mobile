@@ -40,6 +40,14 @@ class ApiClient {
     return _send('POST', path, body: body, token: token);
   }
 
+  Future<ApiResponse> delete(
+    String path, {
+    Map<String, dynamic>? body,
+    String? token,
+  }) {
+    return _send('DELETE', path, body: body, token: token);
+  }
+
   Future<ApiResponse> _send(
     String method,
     String path, {
@@ -56,13 +64,19 @@ class ApiClient {
 
     final http.Response response;
     try {
-      response = method == 'GET'
-          ? await _http.get(uri, headers: headers)
-          : await _http.post(
-              uri,
-              headers: headers,
-              body: jsonEncode(body ?? {}),
-            );
+      response = switch (method) {
+        'GET' => await _http.get(uri, headers: headers),
+        'DELETE' => await _http.delete(
+          uri,
+          headers: headers,
+          body: jsonEncode(body ?? {}),
+        ),
+        _ => await _http.post(
+          uri,
+          headers: headers,
+          body: jsonEncode(body ?? {}),
+        ),
+      };
     } on SocketException {
       throw ApiClientException(
         'Unable to reach the API server at ${ApiConfig.mobileBaseUrl}.',
