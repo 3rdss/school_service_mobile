@@ -115,7 +115,7 @@ class _StudentLiveTrackingPreviewState
       setState(() {
         _firestore = FirebaseFirestore.instanceFor(app: app);
         _syncLiveStream();
-        _message = 'Connected to live tracking.';
+        _message = 'Live tracking is ready.';
       });
     } on StudentLiveTrackingException catch (exception) {
       if (!mounted) {
@@ -325,7 +325,7 @@ class _StudentLiveTrackingScreenState extends State<StudentLiveTrackingScreen> {
       setState(() {
         _firestore = FirebaseFirestore.instanceFor(app: app);
         _syncLiveStream();
-        _firebaseMessage = 'Connected to live tracking.';
+        _firebaseMessage = 'Live tracking is ready.';
       });
     } on StudentLiveTrackingException catch (exception) {
       if (!mounted) {
@@ -666,25 +666,26 @@ class _LiveBusCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final usefulDetails = <Widget>[
-      _DetailRow(
-        label: 'Location',
-        value: data.hasLocation
-            ? 'Bus location is updating'
-            : 'Waiting for live location',
-      ),
+    final visibleSummary = <Widget>[
+      if (!data.hasLocation)
+        const _DetailRow(label: 'Location', value: 'Waiting for live location'),
       _DetailRow(label: 'Bus', value: data.busName),
       _DetailRow(label: 'Route', value: data.routeName),
-      if (showDriverInSummary && _isUsefulDetail(data.driverName))
-        _DetailRow(label: 'Driver', value: data.driverName),
-      if (_isUsefulDetail(data.tripStatus))
-        _DetailRow(label: 'Trip', value: data.tripStatus),
-      if (_isUsefulDetail(data.tripDirection))
-        _DetailRow(label: 'Direction', value: data.tripDirection),
-      if (_isUsefulDetail(data.speed))
-        _DetailRow(label: 'Speed', value: data.speed),
       if (_isUsefulDetail(data.lastLocationAt))
         _DetailRow(label: 'Last Updated', value: data.lastLocationAt),
+    ];
+    final locationDetails = <Widget>[
+      if (_isUsefulDetail(data.driverName) && (showDriverInSummary || !compact))
+        _LocationDetailRow(label: 'Driver', value: data.driverName),
+      if (_isUsefulDetail(data.tripStatus))
+        _LocationDetailRow(label: 'Trip', value: data.tripStatus),
+      if (_isUsefulDetail(data.tripDirection))
+        _LocationDetailRow(label: 'Direction', value: data.tripDirection),
+      if (_isUsefulDetail(data.speed))
+        _LocationDetailRow(label: 'Speed', value: data.speed),
+      _LocationDetailRow(label: 'Latitude', value: data.latitude),
+      _LocationDetailRow(label: 'Longitude', value: data.longitude),
+      _LocationDetailRow(label: 'Last Synced', value: data.lastSyncedAt),
     ];
 
     return Column(
@@ -699,9 +700,9 @@ class _LiveBusCard extends StatelessWidget {
           const SizedBox(height: 16),
         ],
         _LiveMapPanel(data: data, compact: compact),
-        const SizedBox(height: 16),
+        const SizedBox(height: 12),
         Container(
-          padding: const EdgeInsets.all(18),
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(8),
             color: Colors.white,
@@ -721,9 +722,7 @@ class _LiveBusCard extends StatelessWidget {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      data.hasLocation
-                          ? 'Live Bus Position'
-                          : 'Waiting for GPS',
+                      data.hasLocation ? 'Live Location' : 'Waiting for GPS',
                       style: Theme.of(context).textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.w700,
                       ),
@@ -731,24 +730,21 @@ class _LiveBusCard extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
-              ...usefulDetails,
-              Theme(
-                data: Theme.of(
-                  context,
-                ).copyWith(dividerColor: Colors.transparent),
-                child: ExpansionTile(
-                  tilePadding: EdgeInsets.zero,
-                  childrenPadding: EdgeInsets.zero,
-                  title: const Text('View location details'),
-                  children: [
-                    _DetailRow(label: 'Latitude', value: data.latitude),
-                    _DetailRow(label: 'Longitude', value: data.longitude),
-                    _DetailRow(label: 'Driver', value: data.driverName),
-                    _DetailRow(label: 'Last Sync', value: data.lastSyncedAt),
-                  ],
+              const SizedBox(height: 10),
+              ...visibleSummary,
+              if (locationDetails.isNotEmpty)
+                Theme(
+                  data: Theme.of(
+                    context,
+                  ).copyWith(dividerColor: Colors.transparent),
+                  child: ExpansionTile(
+                    dense: true,
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(bottom: 4),
+                    title: const Text('View location details'),
+                    children: locationDetails,
+                  ),
                 ),
-              ),
             ],
           ),
         ),
@@ -783,7 +779,7 @@ class _LiveMapPanel extends StatelessWidget {
     return ClipRRect(
       borderRadius: BorderRadius.circular(8),
       child: SizedBox(
-        height: compact ? 190 : 260,
+        height: compact ? 300 : 320,
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -809,49 +805,37 @@ class _LiveMapPanel extends StatelessWidget {
               left: 12,
               right: 12,
               bottom: 12,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: Colors.white.withAlpha(238),
-                  borderRadius: BorderRadius.circular(8),
-                  boxShadow: const [
-                    BoxShadow(
-                      blurRadius: 10,
-                      offset: Offset(0, 2),
-                      color: Color(0x22000000),
-                    ),
-                  ],
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(10),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.directions_bus_filled_outlined,
-                        color: Color(0xFF146236),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              data.busName,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            Text(
-                              'Bus location is updating',
-                              style: TextStyle(
-                                color: Colors.grey.shade700,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ],
-                        ),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Colors.white.withAlpha(238),
+                    borderRadius: BorderRadius.circular(999),
+                    boxShadow: const [
+                      BoxShadow(
+                        blurRadius: 10,
+                        offset: Offset(0, 2),
+                        color: Color(0x22000000),
                       ),
                     ],
+                  ),
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.my_location_outlined,
+                          size: 18,
+                          color: Color(0xFF146236),
+                        ),
+                        SizedBox(width: 6),
+                        Text(
+                          'Bus location is updating',
+                          style: TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -1053,21 +1037,67 @@ class _DetailRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 120,
-            child: Text(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final labelStyle = TextStyle(
+            color: Colors.grey.shade700,
+            fontWeight: FontWeight.w700,
+          );
+          final displayValue = value.isEmpty ? 'N/A' : value;
+
+          if (constraints.maxWidth < 320) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: labelStyle),
+                const SizedBox(height: 2),
+                Text(displayValue, softWrap: true),
+              ],
+            );
+          }
+
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(width: 112, child: Text(label, style: labelStyle)),
+              const SizedBox(width: 8),
+              Expanded(child: Text(displayValue, softWrap: true)),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _LocationDetailRow extends StatelessWidget {
+  const _LocationDetailRow({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final displayValue = value.isEmpty ? 'N/A' : value;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
               label,
               style: TextStyle(
                 color: Colors.grey.shade700,
                 fontWeight: FontWeight.w700,
               ),
             ),
-          ),
-          Expanded(child: Text(value.isEmpty ? 'N/A' : value)),
-        ],
+            const SizedBox(height: 2),
+            Text(displayValue, softWrap: true),
+          ],
+        ),
       ),
     );
   }
@@ -1347,6 +1377,20 @@ String _coordinateLabel(Object? value) {
 }
 
 String _formatDateTime(DateTime value) {
+  const months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
   final local = value.toLocal();
   final hour = local.hour == 0
       ? 12
@@ -1355,7 +1399,7 @@ String _formatDateTime(DateTime value) {
       : local.hour;
   final minute = local.minute.toString().padLeft(2, '0');
   final suffix = local.hour >= 12 ? 'PM' : 'AM';
+  final month = months[local.month - 1];
 
-  return '${local.year}-${local.month.toString().padLeft(2, '0')}-'
-      '${local.day.toString().padLeft(2, '0')} $hour:$minute $suffix';
+  return '$month ${local.day}, ${local.year} $hour:$minute $suffix';
 }

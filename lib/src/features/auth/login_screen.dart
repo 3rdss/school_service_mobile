@@ -1,5 +1,7 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../../config/api_config.dart';
 import '../../services/auth_session.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -77,6 +79,34 @@ class _LoginScreenState extends State<LoginScreen> {
     } finally {
       if (mounted) {
         setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  Future<void> _openRegistration(String path) async {
+    final uri = ApiConfig.webUri(path);
+    if (uri == null) {
+      setState(() {
+        _errorMessage =
+            'Registration link is not configured. Set MOBILE_WEB_BASE_URL or use a MOBILE_API_BASE_URL ending in /api/mobile.';
+      });
+      return;
+    }
+
+    try {
+      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!opened && mounted) {
+        setState(() {
+          _errorMessage =
+              'Unable to open the registration page. Please try again.';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _errorMessage =
+              'Unable to open the registration page. Please try again.';
+        });
       }
     }
   }
@@ -175,6 +205,34 @@ class _LoginScreenState extends State<LoginScreen> {
                           : const Icon(Icons.login),
                       label: Text(_isLoading ? 'Signing in...' : 'Sign in'),
                     ),
+                    const SizedBox(height: 18),
+                    Text(
+                      'Create an account',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.grey.shade700),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size.fromHeight(48),
+                      ),
+                      onPressed: _isLoading
+                          ? null
+                          : () => _openRegistration('/student/register'),
+                      icon: const Icon(Icons.school_outlined),
+                      label: const Text('Create student account'),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size.fromHeight(48),
+                      ),
+                      onPressed: _isLoading
+                          ? null
+                          : () => _openRegistration('/parent/register'),
+                      icon: const Icon(Icons.family_restroom_outlined),
+                      label: const Text('Create parent account'),
+                    ),
                   ],
                 ),
               ),
@@ -223,6 +281,3 @@ class _BrandHeader extends StatelessWidget {
     );
   }
 }
-
-
-
