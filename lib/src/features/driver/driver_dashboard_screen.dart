@@ -1,7 +1,12 @@
 import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 import '../../services/api_client.dart';
 import '../../services/auth_session.dart';
@@ -46,7 +51,12 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   String _locationMessage = 'Location updates start when a trip is active.';
   DateTime? _lastLocationUpdatedAt;
   double? _lastSpeedKmh;
+  Position? _lastDriverPosition;
+  int? _activeMapTripId;
+  int? _lastArrivedPickupPointId;
+  int _pickupInfoWindowRequestId = 0;
   final Set<int> _actionIds = <int>{};
+  final Set<int> _shownArrivedPickupPointIds = <int>{};
   Timer? _snapshotTimer;
   Timer? _locationTimer;
 
@@ -241,6 +251,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
 
       setState(() => _dashboard = refreshed);
       _syncLocationLoopWithTrip();
+      unawaited(_autoEnableLocationAfterTripStart());
     } on DriverDashboardException catch (exception) {
       _showMessage(exception.message);
     } finally {
@@ -266,6 +277,42 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       final response = await widget.apiClient.post(
         '/driver/trips/end',
         token: widget.session.token,
+      );
+
+      if (!response.isOk) {
+        throw DriverDashboardException(response.message);
+      }
+
+      _showMessage(response.message);
+      final refreshed = await _loadDashboard();
+      if (!mounted) {
+        return;
+      }
+
+      setState(() => _dashboard = refreshed);
+      _syncLocationLoopWithTrip();
+    } on DriverDashboardException catch (exception) {
+      _showMessage(exception.message);
+    } finally {
+      if (mounted) {
+        setState(() => _isRefreshing = false);
+      }
+    }
+  }
+
+  Future<void> _correctTripDirection(String direction) async {
+    final dashboard = _dashboard;
+    if (dashboard?.activeTrip == null || _isRefreshing) {
+      return;
+    }
+
+    setState(() => _isRefreshing = true);
+
+    try {
+      final response = await widget.apiClient.post(
+        '/driver/trips/start',
+        token: widget.session.token,
+        body: {'trip_action': 'correct_direction', 'trip_direction': direction},
       );
 
       if (!response.isOk) {
@@ -403,6 +450,45 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     await _sendLocationUpdate();
   }
 
+  Future<void> _autoEnableLocationAfterTripStart() async {
+    final dashboard = _dashboard;
+    if (!mounted ||
+        dashboard?.activeTrip == null ||
+        _locationUpdatesEnabled ||
+        _locationUpdateInFlight) {
+      return;
+    }
+
+    final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    if (!serviceEnabled) {
+      if (mounted) {
+        setState(() {
+          _locationState = DriverLocationState.serviceDisabled;
+          _locationMessage =
+              'Location services are disabled. Enable location, then tap Enable Live Tracking.';
+        });
+      }
+      return;
+    }
+
+    final permission = await Geolocator.checkPermission();
+    if (permission == LocationPermission.always ||
+        permission == LocationPermission.whileInUse) {
+      await _enableLocationUpdates();
+      return;
+    }
+
+    if (mounted) {
+      setState(() {
+        _locationState = permission == LocationPermission.deniedForever
+            ? DriverLocationState.denied
+            : DriverLocationState.permissionNeeded;
+        _locationMessage =
+            'Tap Enable Live Tracking to allow GPS updates for this trip.';
+      });
+    }
+  }
+
   Future<bool> _ensureLocationPermission() async {
     final serviceEnabled = await Geolocator.isLocationServiceEnabled();
     if (!serviceEnabled) {
@@ -410,7 +496,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         setState(() {
           _locationState = DriverLocationState.serviceDisabled;
           _locationMessage =
-              'Location services are disabled. Enable location on this device.';
+              'Location services are disabled. Turn on device location, then tap Enable Live Tracking again.';
         });
       }
       return false;
@@ -443,7 +529,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         setState(() {
           _locationState = DriverLocationState.denied;
           _locationMessage =
-              'Location permission is blocked. Enable it from app settings.';
+              'Location permission is still blocked or not allowed.';
         });
       }
       return false;
@@ -453,20 +539,30 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   }
 
   void _syncLocationLoopWithTrip() {
-    final hasActiveTrip = _dashboard?.activeTrip != null;
+    final activeTripId = _dashboard?.activeTrip?.id;
+    final hasActiveTrip = activeTripId != null;
 
     if (!hasActiveTrip) {
       _stopLocationLoop();
       if (mounted) {
         setState(() {
+          _activeMapTripId = null;
           _locationUpdatesEnabled = false;
           _locationUpdateInFlight = false;
           _locationState = DriverLocationState.inactive;
           _locationMessage = 'Live tracking starts when a trip is active.';
           _lastSpeedKmh = null;
+          _lastDriverPosition = null;
+          _shownArrivedPickupPointIds.clear();
         });
       }
       return;
+    }
+
+    if (_activeMapTripId != activeTripId) {
+      _activeMapTripId = activeTripId;
+      _lastDriverPosition = null;
+      _shownArrivedPickupPointIds.clear();
     }
 
     if (_locationUpdatesEnabled && _locationTimer == null) {
@@ -528,6 +624,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
           timeLimit: Duration(seconds: 12),
         ),
       );
+      if (mounted) {
+        setState(() => _lastDriverPosition = position);
+      }
 
       final speedKmh = position.speed >= 0 ? position.speed * 3.6 : null;
       final body = <String, dynamic>{
@@ -551,13 +650,31 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         return;
       }
 
+      final arrivedPickupPointId = _nullableInt(
+        _asMap(response.body['data'])['arrived_pickup_point_id'],
+      );
+      final shouldShowArrivedMessage =
+          arrivedPickupPointId != null &&
+          _shownArrivedPickupPointIds.add(arrivedPickupPointId);
+
       setState(() {
         _locationState = DriverLocationState.active;
         _locationMessage =
             'Live tracking is active for students, parents, and pickup arrival alerts.';
         _lastLocationUpdatedAt = DateTime.now();
         _lastSpeedKmh = speedKmh;
+        _lastDriverPosition = position;
+        if (shouldShowArrivedMessage) {
+          _lastArrivedPickupPointId = arrivedPickupPointId;
+          _pickupInfoWindowRequestId += 1;
+        }
       });
+
+      if (shouldShowArrivedMessage) {
+        _showMessage(
+          'Arrived at ${_pickupPointNameById(arrivedPickupPointId)}.',
+        );
+      }
     } on DriverDashboardException catch (exception) {
       if (mounted) {
         setState(() {
@@ -576,6 +693,17 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     } finally {
       _locationUpdateInFlight = false;
     }
+  }
+
+  String _pickupPointNameById(int pickupPointId) {
+    final pickupPoints = _dashboard?.snapshot.pickupPoints ?? const [];
+    for (final pickupPoint in pickupPoints) {
+      if (pickupPoint.id == pickupPointId) {
+        return pickupPoint.name;
+      }
+    }
+
+    return 'pickup point';
   }
 
   void _openNotificationsScreen() {
@@ -676,6 +804,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                         isBusy: _isRefreshing,
                         onStartTrip: _startTrip,
                         onEndTrip: _endTrip,
+                        onCorrectDirection: _correctTripDirection,
                       ),
                       const SizedBox(height: 16),
                       _LocationStatusCard(
@@ -684,6 +813,16 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                         message: _locationMessage,
                         lastUpdatedAt: _lastLocationUpdatedAt,
                         speedKmh: _lastSpeedKmh,
+                        activeTripId: dashboard.activeTrip?.id,
+                        activeTripDirectionValue:
+                            dashboard.activeTrip?.tripDirectionValue,
+                        driverPosition: _lastDriverPosition,
+                        pickupPoints: dashboard.snapshot.pickupPoints,
+                        activeWaitingStates:
+                            dashboard.snapshot.activeWaitingStates,
+                        assignedBus: dashboard.assignedBus,
+                        arrivedPickupPointId: _lastArrivedPickupPointId,
+                        pickupInfoWindowRequestId: _pickupInfoWindowRequestId,
                         isUpdating: _locationUpdateInFlight,
                         onEnable: _enableLocationUpdates,
                       ),
@@ -732,6 +871,7 @@ class DriverDashboardData {
     required this.dashboard,
     required this.assignedBus,
     required this.activeTrip,
+    required this.directionCorrection,
     required this.tripDirectionSuggestion,
     required this.snapshot,
     required this.recentBoardingLogs,
@@ -743,6 +883,7 @@ class DriverDashboardData {
   final DriverDashboardSummary dashboard;
   final DriverBusSummary? assignedBus;
   final DriverTripSummary? activeTrip;
+  final DriverDirectionCorrection directionCorrection;
   final TripDirectionSuggestion tripDirectionSuggestion;
   final DriverWaitingSnapshot snapshot;
   final List<DriverBoardingLog> recentBoardingLogs;
@@ -771,6 +912,9 @@ class DriverDashboardData {
         DriverBusSummary.fromJson,
       ),
       activeTrip: _optionalMap(json['active_trip'], DriverTripSummary.fromJson),
+      directionCorrection: DriverDirectionCorrection.fromJson(
+        _asMap(json['active_trip_direction_correction']),
+      ),
       tripDirectionSuggestion: TripDirectionSuggestion.fromJson(
         _asMap(json['trip_direction_suggestion']),
       ),
@@ -805,11 +949,16 @@ class DriverDashboardData {
   }
 
   DriverDashboardData copyWithSnapshot(DriverSnapshotUpdate update) {
+    final nextAssignedBus =
+        update.assignedBus?.copyWithMissingRouteGeometryFrom(assignedBus) ??
+        assignedBus;
+
     return DriverDashboardData(
       driver: update.driver ?? driver,
       dashboard: dashboard.copyWithTrip(update.activeTrip),
-      assignedBus: update.assignedBus ?? assignedBus,
+      assignedBus: nextAssignedBus,
       activeTrip: update.activeTrip,
+      directionCorrection: directionCorrection,
       tripDirectionSuggestion: tripDirectionSuggestion,
       snapshot: update.snapshot,
       recentBoardingLogs: recentBoardingLogs,
@@ -897,6 +1046,11 @@ class DriverBusSummary {
     required this.status,
     required this.capacity,
     required this.routeName,
+    required this.routeStartLatitude,
+    required this.routeStartLongitude,
+    required this.routeEndLatitude,
+    required this.routeEndLongitude,
+    required this.routePolyline,
   });
 
   final int? id;
@@ -905,6 +1059,56 @@ class DriverBusSummary {
   final String status;
   final String capacity;
   final String routeName;
+  final double? routeStartLatitude;
+  final double? routeStartLongitude;
+  final double? routeEndLatitude;
+  final double? routeEndLongitude;
+  final String routePolyline;
+
+  LatLng? get routeStartLatLng {
+    final lat = routeStartLatitude;
+    final lng = routeStartLongitude;
+    if (lat == null || lng == null) {
+      return null;
+    }
+
+    return LatLng(lat, lng);
+  }
+
+  LatLng? get routeEndLatLng {
+    final lat = routeEndLatitude;
+    final lng = routeEndLongitude;
+    if (lat == null || lng == null) {
+      return null;
+    }
+
+    return LatLng(lat, lng);
+  }
+
+  DriverBusSummary copyWithMissingRouteGeometryFrom(
+    DriverBusSummary? fallback,
+  ) {
+    if (fallback == null ||
+        (id != null && fallback.id != null && id != fallback.id)) {
+      return this;
+    }
+
+    return DriverBusSummary(
+      id: id,
+      busName: busName,
+      plateNumber: plateNumber,
+      status: status,
+      capacity: capacity,
+      routeName: routeName,
+      routeStartLatitude: routeStartLatitude ?? fallback.routeStartLatitude,
+      routeStartLongitude: routeStartLongitude ?? fallback.routeStartLongitude,
+      routeEndLatitude: routeEndLatitude ?? fallback.routeEndLatitude,
+      routeEndLongitude: routeEndLongitude ?? fallback.routeEndLongitude,
+      routePolyline: routePolyline.isEmpty
+          ? fallback.routePolyline
+          : routePolyline,
+    );
+  }
 
   factory DriverBusSummary.fromJson(Map<String, dynamic> json) {
     final route = _asMap(json['route']);
@@ -916,6 +1120,28 @@ class DriverBusSummary {
       status: _label(_string(json['status'], 'unknown')),
       capacity: _string(json['capacity'], 'N/A'),
       routeName: _string(route['route_name'], 'No route assigned'),
+      routeStartLatitude: _doubleOrNull(route['start_latitude']),
+      routeStartLongitude: _doubleOrNull(route['start_longitude']),
+      routeEndLatitude: _doubleOrNull(route['end_latitude']),
+      routeEndLongitude: _doubleOrNull(route['end_longitude']),
+      routePolyline: _string(route['route_polyline']),
+    );
+  }
+}
+
+class DriverDirectionCorrection {
+  const DriverDirectionCorrection({
+    required this.allowed,
+    required this.message,
+  });
+
+  final bool allowed;
+  final String message;
+
+  factory DriverDirectionCorrection.fromJson(Map<String, dynamic> json) {
+    return DriverDirectionCorrection(
+      allowed: json['allowed'] == true,
+      message: _string(json['message']),
     );
   }
 }
@@ -924,6 +1150,7 @@ class DriverTripSummary {
   const DriverTripSummary({
     required this.id,
     required this.tripStatus,
+    required this.tripDirectionValue,
     required this.tripDirection,
     required this.startedAt,
     required this.lastLocationAt,
@@ -933,6 +1160,7 @@ class DriverTripSummary {
 
   final int? id;
   final String tripStatus;
+  final String tripDirectionValue;
   final String tripDirection;
   final String startedAt;
   final String lastLocationAt;
@@ -943,6 +1171,7 @@ class DriverTripSummary {
     return DriverTripSummary(
       id: _nullableInt(json['id']),
       tripStatus: _label(_string(json['trip_status'], 'active')),
+      tripDirectionValue: _string(json['trip_direction']),
       tripDirection: _directionLabel(_string(json['trip_direction'])),
       startedAt: _dateLabel(json['started_at']),
       lastLocationAt: _dateLabel(json['last_location_at']),
@@ -1093,20 +1322,68 @@ class DriverWaitingCount {
 
 class DriverPickupPointSummary {
   const DriverPickupPointSummary({
+    required this.id,
     required this.name,
+    required this.latitude,
+    required this.longitude,
+    required this.radiusMeters,
+    required this.stopOrder,
+    required this.distanceFromPreviousMeters,
+    required this.durationFromPreviousSeconds,
     required this.totalActiveCount,
     required this.waitRequestCount,
     required this.imHereCount,
   });
 
+  final int id;
   final String name;
+  final double? latitude;
+  final double? longitude;
+  final double? radiusMeters;
+  final int? stopOrder;
+  final int? distanceFromPreviousMeters;
+  final int? durationFromPreviousSeconds;
   final int totalActiveCount;
   final int waitRequestCount;
   final int imHereCount;
 
+  LatLng? get latLng {
+    final lat = latitude;
+    final lng = longitude;
+    if (lat == null || lng == null) {
+      return null;
+    }
+
+    return LatLng(lat, lng);
+  }
+
+  String get mapDetailLabel {
+    return '$radiusDetailLabel\n'
+        'Total Active Waiting Count: $totalActiveCount\n'
+        'Wait Request Count: $waitRequestCount\n'
+        'I\'m Here Count: $imHereCount';
+  }
+
+  String get radiusDetailLabel {
+    return radiusMeters == null
+        ? 'Radius unavailable'
+        : 'Radius: ${radiusMeters!.toStringAsFixed(0)} meters';
+  }
+
   factory DriverPickupPointSummary.fromJson(Map<String, dynamic> json) {
     return DriverPickupPointSummary(
+      id: _int(json['id']),
       name: _string(json['name'], 'Pickup Point'),
+      latitude: _doubleOrNull(json['latitude']),
+      longitude: _doubleOrNull(json['longitude']),
+      radiusMeters: _doubleOrNull(json['radius_meters']),
+      stopOrder: _nullableInt(json['stop_order']),
+      distanceFromPreviousMeters: _nullableInt(
+        json['distance_from_previous_meters'],
+      ),
+      durationFromPreviousSeconds: _nullableInt(
+        json['duration_from_previous_seconds'],
+      ),
       totalActiveCount: _int(json['total_active_count']),
       waitRequestCount: _int(json['wait_request_count']),
       imHereCount: _int(json['im_here_count']),
@@ -1317,12 +1594,14 @@ class _TripControlCard extends StatelessWidget {
     required this.isBusy,
     required this.onStartTrip,
     required this.onEndTrip,
+    required this.onCorrectDirection,
   });
 
   final DriverDashboardData data;
   final bool isBusy;
   final VoidCallback onStartTrip;
   final VoidCallback onEndTrip;
+  final ValueChanged<String> onCorrectDirection;
 
   @override
   Widget build(BuildContext context) {
@@ -1341,6 +1620,17 @@ class _TripControlCard extends StatelessWidget {
             label: 'Boarded',
             value: data.snapshot.activeTripBoardingCount.toString(),
           ),
+          if (data.directionCorrection.allowed) ...[
+            const SizedBox(height: 8),
+            _DirectionCorrectionControl(
+              currentDirection: activeTrip.tripDirectionValue,
+              isBusy: isBusy,
+              onCorrectDirection: onCorrectDirection,
+            ),
+          ] else if (data.directionCorrection.message.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            _WarningNotice(message: data.directionCorrection.message),
+          ],
           const SizedBox(height: 8),
           SizedBox(
             width: double.infinity,
@@ -1379,6 +1669,135 @@ class _TripControlCard extends StatelessWidget {
   }
 }
 
+class _DirectionCorrectionControl extends StatefulWidget {
+  const _DirectionCorrectionControl({
+    required this.currentDirection,
+    required this.isBusy,
+    required this.onCorrectDirection,
+  });
+
+  final String currentDirection;
+  final bool isBusy;
+  final ValueChanged<String> onCorrectDirection;
+
+  @override
+  State<_DirectionCorrectionControl> createState() =>
+      _DirectionCorrectionControlState();
+}
+
+class _DirectionCorrectionControlState
+    extends State<_DirectionCorrectionControl> {
+  late String _direction;
+
+  @override
+  void initState() {
+    super.initState();
+    _direction = widget.currentDirection == 'outbound' ? 'return' : 'outbound';
+  }
+
+  @override
+  void didUpdateWidget(_DirectionCorrectionControl oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.currentDirection != widget.currentDirection) {
+      _direction = widget.currentDirection == 'outbound'
+          ? 'return'
+          : 'outbound';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(8),
+        color: Colors.orange.shade50,
+        border: Border.all(color: Colors.orange.shade100),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Correct Direction',
+            style: TextStyle(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 10),
+          DropdownButtonFormField<String>(
+            initialValue: _direction,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Trip Direction'),
+            items: const [
+              DropdownMenuItem(value: 'outbound', child: Text('Outbound')),
+              DropdownMenuItem(value: 'return', child: Text('Return')),
+            ],
+            selectedItemBuilder: (context) {
+              return const [
+                Text('Outbound', overflow: TextOverflow.ellipsis, maxLines: 1),
+                Text('Return', overflow: TextOverflow.ellipsis, maxLines: 1),
+              ];
+            },
+            onChanged: widget.isBusy
+                ? null
+                : (value) {
+                    if (value != null) {
+                      setState(() => _direction = value);
+                    }
+                  },
+          ),
+          const SizedBox(height: 6),
+          Text(
+            _direction == 'outbound'
+                ? 'Barangay Hall to School'
+                : 'School to Barangay Hall',
+            style: TextStyle(color: Colors.grey.shade700),
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: widget.isBusy
+                  ? null
+                  : () => widget.onCorrectDirection(_direction),
+              icon: const Icon(Icons.swap_calls_outlined),
+              label: const Text('Correct Direction'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _WarningNotice extends StatelessWidget {
+  const _WarningNotice({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.orange.shade50,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.orange.shade100),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            Icons.warning_amber_outlined,
+            size: 20,
+            color: Colors.orange.shade800,
+          ),
+          const SizedBox(width: 8),
+          Expanded(child: Text(message)),
+        ],
+      ),
+    );
+  }
+}
+
 class _LocationStatusCard extends StatelessWidget {
   const _LocationStatusCard({
     required this.hasActiveTrip,
@@ -1386,6 +1805,14 @@ class _LocationStatusCard extends StatelessWidget {
     required this.message,
     required this.lastUpdatedAt,
     required this.speedKmh,
+    required this.activeTripId,
+    required this.activeTripDirectionValue,
+    required this.driverPosition,
+    required this.pickupPoints,
+    required this.activeWaitingStates,
+    required this.assignedBus,
+    required this.arrivedPickupPointId,
+    required this.pickupInfoWindowRequestId,
     required this.isUpdating,
     required this.onEnable,
   });
@@ -1395,6 +1822,14 @@ class _LocationStatusCard extends StatelessWidget {
   final String message;
   final DateTime? lastUpdatedAt;
   final double? speedKmh;
+  final int? activeTripId;
+  final String? activeTripDirectionValue;
+  final Position? driverPosition;
+  final List<DriverPickupPointSummary> pickupPoints;
+  final List<DriverWaitingState> activeWaitingStates;
+  final DriverBusSummary? assignedBus;
+  final int? arrivedPickupPointId;
+  final int pickupInfoWindowRequestId;
   final bool isUpdating;
   final VoidCallback onEnable;
 
@@ -1436,22 +1871,27 @@ class _LocationStatusCard extends StatelessWidget {
                 ),
               ],
             ),
+            if (hasActiveTrip) ...[
+              const SizedBox(height: 12),
+              _DriverLiveMapPreview(
+                activeTripId: activeTripId,
+                activeTripDirectionValue: activeTripDirectionValue,
+                driverPosition: driverPosition,
+                pickupPoints: pickupPoints,
+                activeWaitingStates: activeWaitingStates,
+                assignedBus: assignedBus,
+                arrivedPickupPointId: arrivedPickupPointId,
+                pickupInfoWindowRequestId: pickupInfoWindowRequestId,
+                speedKmh: speedKmh,
+              ),
+            ],
             if (isUpdating) ...[
               const SizedBox(height: 12),
               const LinearProgressIndicator(),
             ],
-            if (lastUpdatedAt != null || speedKmh != null) ...[
+            if (lastUpdatedAt != null) ...[
               const SizedBox(height: 12),
-              if (lastUpdatedAt != null)
-                _InfoRow(
-                  label: 'Last Update',
-                  value: _timeLabel(lastUpdatedAt!),
-                ),
-              if (speedKmh != null)
-                _InfoRow(
-                  label: 'Speed',
-                  value: '${speedKmh!.toStringAsFixed(1)} km/h',
-                ),
+              _InfoRow(label: 'Last Update', value: _timeLabel(lastUpdatedAt!)),
             ],
             if (hasActiveTrip &&
                 state != DriverLocationState.active &&
@@ -1471,6 +1911,1254 @@ class _LocationStatusCard extends StatelessWidget {
       ),
     );
   }
+}
+
+class _DriverLiveMapPreview extends StatefulWidget {
+  const _DriverLiveMapPreview({
+    required this.activeTripId,
+    required this.activeTripDirectionValue,
+    required this.driverPosition,
+    required this.pickupPoints,
+    required this.activeWaitingStates,
+    required this.assignedBus,
+    required this.arrivedPickupPointId,
+    required this.pickupInfoWindowRequestId,
+    required this.speedKmh,
+  });
+
+  final int? activeTripId;
+  final String? activeTripDirectionValue;
+  final Position? driverPosition;
+  final List<DriverPickupPointSummary> pickupPoints;
+  final List<DriverWaitingState> activeWaitingStates;
+  final DriverBusSummary? assignedBus;
+  final int? arrivedPickupPointId;
+  final int pickupInfoWindowRequestId;
+  final double? speedKmh;
+
+  @override
+  State<_DriverLiveMapPreview> createState() => _DriverLiveMapPreviewState();
+}
+
+class _DriverLiveMapPreviewState extends State<_DriverLiveMapPreview> {
+  BitmapDescriptor? _busMarkerIcon;
+  BitmapDescriptor? _routeStartMarkerIcon;
+  BitmapDescriptor? _routeEndMarkerIcon;
+  GoogleMapController? _mapController;
+  LatLng? _lastDriverLatLng;
+  String? _lastCameraFitSignature;
+  DriverPickupPointSummary? _selectedPickupPoint;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastDriverLatLng = _latLngFromPosition(widget.driverPosition);
+    unawaited(_loadBusMarkerIcon());
+  }
+
+  @override
+  void didUpdateWidget(_DriverLiveMapPreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+
+    if (oldWidget.pickupInfoWindowRequestId !=
+            widget.pickupInfoWindowRequestId ||
+        oldWidget.arrivedPickupPointId != widget.arrivedPickupPointId) {
+      unawaited(_showArrivedPickupOverlay());
+    }
+
+    final nextDriverLatLng = _latLngFromPosition(widget.driverPosition);
+    if (nextDriverLatLng != null) {
+      _lastDriverLatLng = nextDriverLatLng;
+    }
+
+    if (_mapController != null && _cameraFitSignature() != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          return;
+        }
+
+        unawaited(_fitMapIfNeeded());
+      });
+    }
+  }
+
+  Future<void> _loadBusMarkerIcon() async {
+    final icon = await _createBusMarkerIcon();
+    final startIcon = await _createRouteCircleMarkerIcon(
+      label: 'S',
+      color: const Color(0xFF0D6EFD),
+    );
+    final endIcon = await _createRouteCircleMarkerIcon(
+      label: 'E',
+      color: const Color(0xFFDC3545),
+    );
+    if (!mounted) {
+      return;
+    }
+
+    setState(() {
+      _busMarkerIcon = icon;
+      _routeStartMarkerIcon = startIcon;
+      _routeEndMarkerIcon = endIcon;
+    });
+  }
+
+  Future<void> _showArrivedPickupOverlay() async {
+    final pickupPoint = _pickupPointById(widget.arrivedPickupPointId);
+    if (pickupPoint == null) {
+      return;
+    }
+
+    _showPickupInfoOverlay(pickupPoint);
+  }
+
+  DriverPickupPointSummary? _pickupPointById(int? pickupPointId) {
+    if (pickupPointId == null) {
+      return null;
+    }
+
+    for (final pickupPoint in widget.pickupPoints) {
+      if (pickupPoint.id == pickupPointId && pickupPoint.latLng != null) {
+        return pickupPoint;
+      }
+    }
+
+    return null;
+  }
+
+  void _showPickupInfoOverlay(DriverPickupPointSummary pickupPoint) {
+    if (_selectedPickupPoint?.id == pickupPoint.id) {
+      return;
+    }
+
+    setState(() {
+      _selectedPickupPoint = pickupPoint;
+    });
+  }
+
+  void _closePickupInfoOverlay() {
+    setState(() {
+      _selectedPickupPoint = null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final latestDriverLatLng = _latLngFromPosition(widget.driverPosition);
+    if (latestDriverLatLng != null) {
+      _lastDriverLatLng = latestDriverLatLng;
+    }
+
+    final driverLatLng = latestDriverLatLng ?? _lastDriverLatLng;
+    final pickupMarkers = widget.pickupPoints
+        .where((pickupPoint) => pickupPoint.latLng != null)
+        .toList(growable: false);
+    final routeStart = widget.assignedBus?.routeStartLatLng;
+    final routeEnd = widget.assignedBus?.routeEndLatLng;
+    final hasRouteLine = routeStart != null && routeEnd != null;
+    final savedRoutePolylinePoints = _decodeEncodedPolyline(
+      widget.assignedBus?.routePolyline ?? '',
+    );
+    final routePolylinePoints = savedRoutePolylinePoints.length >= 2
+        ? savedRoutePolylinePoints
+        : hasRouteLine
+        ? <LatLng>[routeStart, routeEnd]
+        : const <LatLng>[];
+
+    if (driverLatLng == null) {
+      return const _DriverMapFallbackPanel(
+        icon: Icons.location_searching_outlined,
+        title: 'Waiting for current GPS',
+        message:
+            'Enable live tracking to show your bus position with pickup points.',
+      );
+    }
+
+    if (!_canRenderDriverGoogleMap) {
+      return _DriverMapFallbackPanel(
+        icon: Icons.map_outlined,
+        title: 'Driver map preview',
+        message:
+            'Map preview is available on Android after setup. Current GPS: '
+            '${driverLatLng.latitude.toStringAsFixed(6)}, '
+            '${driverLatLng.longitude.toStringAsFixed(6)}.',
+      );
+    }
+
+    final markers = <Marker>{
+      Marker(
+        markerId: const MarkerId('driver_current_position'),
+        position: driverLatLng,
+        zIndexInt: 30,
+        icon:
+            _busMarkerIcon ??
+            BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueOrange),
+        infoWindow: InfoWindow(
+          title: widget.assignedBus?.busName ?? 'Current bus location',
+          snippet: 'Driver current location',
+        ),
+      ),
+      if (routeStart != null)
+        Marker(
+          markerId: const MarkerId('route_start'),
+          position: routeStart,
+          zIndexInt: 10,
+          icon:
+              _routeStartMarkerIcon ??
+              BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueBlue),
+          infoWindow: const InfoWindow(title: 'Route Start'),
+        ),
+      if (routeEnd != null)
+        Marker(
+          markerId: const MarkerId('route_end'),
+          position: routeEnd,
+          zIndexInt: 10,
+          icon:
+              _routeEndMarkerIcon ??
+              BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
+          infoWindow: const InfoWindow(title: 'Route End'),
+        ),
+      for (final pickupPoint in pickupMarkers)
+        Marker(
+          markerId: MarkerId('pickup_${pickupPoint.id}'),
+          position: pickupPoint.latLng!,
+          zIndexInt: 20,
+          icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
+          onTap: () {
+            _showPickupInfoOverlay(pickupPoint);
+          },
+        ),
+    };
+
+    final polylines = <Polyline>{
+      if (routePolylinePoints.length >= 2)
+        Polyline(
+          polylineId: const PolylineId('route_guide'),
+          points: routePolylinePoints,
+          color: const Color(0xFF0D6EFD),
+          width: 6,
+          geodesic: true,
+        ),
+    };
+
+    final circles = <Circle>{
+      for (final pickupPoint in pickupMarkers)
+        if (pickupPoint.radiusMeters != null && pickupPoint.radiusMeters! > 0)
+          Circle(
+            circleId: CircleId('pickup_radius_${pickupPoint.id}'),
+            center: pickupPoint.latLng!,
+            radius: pickupPoint.radiusMeters!,
+            strokeWidth: 2,
+            strokeColor: Colors.green.withValues(alpha: 0.55),
+            fillColor: Colors.green.withValues(alpha: 0.12),
+          ),
+    };
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: Column(
+        children: [
+          SizedBox(
+            height: 310,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                GoogleMap(
+                  initialCameraPosition: CameraPosition(
+                    target: driverLatLng,
+                    zoom: 15,
+                  ),
+                  onMapCreated: (controller) {
+                    _mapController = controller;
+                    unawaited(_fitMapIfNeeded(force: true));
+                    unawaited(_showArrivedPickupOverlay());
+                  },
+                  markers: markers,
+                  circles: circles,
+                  polylines: polylines,
+                  gestureRecognizers: {
+                    Factory<OneSequenceGestureRecognizer>(
+                      () => EagerGestureRecognizer(),
+                    ),
+                  },
+                  myLocationButtonEnabled: false,
+                  myLocationEnabled: false,
+                  mapToolbarEnabled: false,
+                  zoomControlsEnabled: false,
+                  zoomGesturesEnabled: true,
+                  scrollGesturesEnabled: true,
+                  rotateGesturesEnabled: true,
+                  tiltGesturesEnabled: true,
+                  compassEnabled: false,
+                ),
+                if (_selectedPickupPoint != null)
+                  Positioned(
+                    left: 12,
+                    right: 12,
+                    bottom: 28,
+                    child: _DriverPickupInfoOverlay(
+                      pickupPoint: _selectedPickupPoint!,
+                      onClose: _closePickupInfoOverlay,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          _DriverRouteSummaryStrip(summary: _buildRouteSummary()),
+        ],
+      ),
+    );
+  }
+
+  _DriverRouteSummaryData _buildRouteSummary() {
+    final driverLatLng =
+        _latLngFromPosition(widget.driverPosition) ?? _lastDriverLatLng;
+    final routePoints = _routePolylinePoints();
+    final tripStatusLabel = widget.activeTripId != null
+        ? 'Active Trip'
+        : 'Not Started';
+    final speedLabel = widget.speedKmh == null
+        ? '—'
+        : '${widget.speedKmh!.toStringAsFixed(2)} km/h';
+    final fallbackNextStopLabel = _nextStopFallbackLabel();
+
+    if (driverLatLng == null || routePoints.length < 2) {
+      return _DriverRouteSummaryData(
+        tripStatusLabel: tripStatusLabel,
+        currentSpeedLabel: speedLabel,
+        nextStopLabel: fallbackNextStopLabel,
+        etaLabel: '—',
+      );
+    }
+
+    final routeSnap = _nearestSegment(driverLatLng, routePoints);
+    if (routeSnap.distanceMeters > 200) {
+      return _DriverRouteSummaryData(
+        tripStatusLabel: tripStatusLabel,
+        currentSpeedLabel: speedLabel,
+        nextStopLabel: fallbackNextStopLabel,
+        etaLabel: 'Bus off route',
+      );
+    }
+
+    final nextStop = _nextStopForPosition(
+      routePoints: routePoints,
+      currentIndex: routeSnap.segmentIndex,
+      directionValue: widget.activeTripDirectionValue,
+      pickupPoints: widget.pickupPoints,
+    );
+
+    if (nextStop == null) {
+      return _DriverRouteSummaryData(
+        tripStatusLabel: tripStatusLabel,
+        currentSpeedLabel: speedLabel,
+        nextStopLabel: fallbackNextStopLabel,
+        etaLabel: '—',
+      );
+    }
+
+    final distanceMeters = _remainingDistanceMeters(
+      driverLatLng,
+      routeSnap.segmentIndex,
+      nextStop.targetIndex,
+      routePoints,
+    );
+    final timing = _timingForDistance(
+      distanceMeters: distanceMeters,
+      speedKmh: widget.speedKmh,
+      pickupPoints: widget.pickupPoints,
+    );
+
+    return _DriverRouteSummaryData(
+      tripStatusLabel: tripStatusLabel,
+      currentSpeedLabel: speedLabel,
+      nextStopLabel: nextStop.name,
+      etaLabel: _etaText(timing.seconds, timing.isEstimated),
+    );
+  }
+
+  List<LatLng> _routePolylinePoints() {
+    final routeStart = widget.assignedBus?.routeStartLatLng;
+    final routeEnd = widget.assignedBus?.routeEndLatLng;
+    final savedRoutePolylinePoints = _decodeEncodedPolyline(
+      widget.assignedBus?.routePolyline ?? '',
+    );
+
+    if (savedRoutePolylinePoints.length >= 2) {
+      return savedRoutePolylinePoints;
+    }
+
+    if (routeStart != null && routeEnd != null) {
+      return <LatLng>[routeStart, routeEnd];
+    }
+
+    return const <LatLng>[];
+  }
+
+  String _nextStopFallbackLabel() {
+    final activeWaitingPickupName = widget.activeWaitingStates.isNotEmpty
+        ? widget.activeWaitingStates.first.pickupPointName
+        : '';
+    if (activeWaitingPickupName.isNotEmpty) {
+      return activeWaitingPickupName;
+    }
+
+    final pickupPoints = widget.pickupPoints
+        .where((pickupPoint) => pickupPoint.latLng != null)
+        .toList(growable: false);
+    if (pickupPoints.isEmpty) {
+      return '—';
+    }
+
+    final outbound = widget.activeTripDirectionValue != 'return';
+    final fallbackPoint = outbound ? pickupPoints.first : pickupPoints.last;
+    return fallbackPoint.name;
+  }
+
+  Future<void> _fitMapIfNeeded({bool force = false}) async {
+    final controller = _mapController;
+    final signature = _cameraFitSignature();
+    final visiblePoints = _visibleMapPoints();
+
+    if (controller == null ||
+        signature == null ||
+        visiblePoints.length < 2 ||
+        (!force && signature == _lastCameraFitSignature)) {
+      return;
+    }
+
+    _lastCameraFitSignature = signature;
+    await _fitVisibleMapPoints(controller, visiblePoints);
+  }
+
+  List<LatLng> _visibleMapPoints() {
+    final driverLatLng =
+        _latLngFromPosition(widget.driverPosition) ?? _lastDriverLatLng;
+    final routeStart = widget.assignedBus?.routeStartLatLng;
+    final routeEnd = widget.assignedBus?.routeEndLatLng;
+    final savedRoutePolylinePoints = _decodeEncodedPolyline(
+      widget.assignedBus?.routePolyline ?? '',
+    );
+    final routePolylinePoints = savedRoutePolylinePoints.length >= 2
+        ? savedRoutePolylinePoints
+        : routeStart != null && routeEnd != null
+        ? <LatLng>[routeStart, routeEnd]
+        : const <LatLng>[];
+
+    return <LatLng>[
+      ?driverLatLng,
+      ?routeStart,
+      ?routeEnd,
+      for (final pickupPoint in widget.pickupPoints)
+        if (pickupPoint.latLng != null) pickupPoint.latLng!,
+      ...routePolylinePoints,
+    ];
+  }
+
+  String? _cameraFitSignature() {
+    final driverLatLng =
+        _latLngFromPosition(widget.driverPosition) ?? _lastDriverLatLng;
+    if (driverLatLng == null) {
+      return null;
+    }
+
+    final routeStart = widget.assignedBus?.routeStartLatLng;
+    final routeEnd = widget.assignedBus?.routeEndLatLng;
+    final pickupSignature = widget.pickupPoints
+        .where((pickupPoint) => pickupPoint.latLng != null)
+        .map(
+          (pickupPoint) =>
+              '${pickupPoint.id}:'
+              '${pickupPoint.latitude?.toStringAsFixed(6)}:'
+              '${pickupPoint.longitude?.toStringAsFixed(6)}:'
+              '${pickupPoint.radiusMeters?.toStringAsFixed(0)}',
+        )
+        .join('|');
+
+    return <String>[
+      'trip:${widget.activeTripId ?? 'none'}',
+      'bus:${widget.assignedBus?.id ?? 'none'}',
+      'start:${_latLngSignature(routeStart)}',
+      'end:${_latLngSignature(routeEnd)}',
+      'route:${widget.assignedBus?.routePolyline.hashCode ?? 0}',
+      'pickups:$pickupSignature',
+    ].join(';');
+  }
+}
+
+class _DriverRouteSummaryData {
+  const _DriverRouteSummaryData({
+    required this.tripStatusLabel,
+    required this.currentSpeedLabel,
+    required this.nextStopLabel,
+    required this.etaLabel,
+  });
+
+  final String tripStatusLabel;
+  final String currentSpeedLabel;
+  final String nextStopLabel;
+  final String etaLabel;
+}
+
+LatLng? _latLngFromPosition(Position? position) {
+  if (position == null) {
+    return null;
+  }
+
+  return LatLng(position.latitude, position.longitude);
+}
+
+String _latLngSignature(LatLng? latLng) {
+  if (latLng == null) {
+    return 'none';
+  }
+
+  return '${latLng.latitude.toStringAsFixed(6)},'
+      '${latLng.longitude.toStringAsFixed(6)}';
+}
+
+class _DriverPickupInfoOverlay extends StatelessWidget {
+  const _DriverPickupInfoOverlay({
+    required this.pickupPoint,
+    required this.onClose,
+  });
+
+  final DriverPickupPointSummary pickupPoint;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+
+    return Material(
+      color: Colors.transparent,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: const Color(0xFFE3E8E4)),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x26000000),
+              blurRadius: 18,
+              offset: Offset(0, 8),
+            ),
+          ],
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 8, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.only(top: 3),
+                    child: Icon(
+                      Icons.location_on,
+                      color: Color(0xFFDC3545),
+                      size: 20,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      pickupPoint.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 32,
+                    height: 32,
+                    child: IconButton(
+                      padding: EdgeInsets.zero,
+                      tooltip: 'Close pickup details',
+                      icon: const Icon(Icons.close, size: 18),
+                      onPressed: onClose,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              _DriverPickupInfoRow(text: pickupPoint.radiusDetailLabel),
+              _DriverPickupInfoRow(
+                text:
+                    'Total Active Waiting Count: '
+                    '${pickupPoint.totalActiveCount}',
+              ),
+              _DriverPickupInfoRow(
+                text: 'Wait Request Count: ${pickupPoint.waitRequestCount}',
+              ),
+              _DriverPickupInfoRow(
+                text: 'I\'m Here Count: ${pickupPoint.imHereCount}',
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DriverPickupInfoRow extends StatelessWidget {
+  const _DriverPickupInfoRow({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 3),
+      child: Text(
+        text,
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+          color: const Color(0xFF37443D),
+          height: 1.2,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+}
+
+class _DriverRouteSummaryStrip extends StatelessWidget {
+  const _DriverRouteSummaryStrip({required this.summary});
+
+  final _DriverRouteSummaryData summary;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final itemWidth = constraints.maxWidth < 380
+            ? constraints.maxWidth
+            : (constraints.maxWidth - 8) / 2;
+
+        return Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            SizedBox(
+              width: itemWidth,
+              child: _DriverSummaryMetric(
+                label: 'Trip Status',
+                value: summary.tripStatusLabel,
+                icon: Icons.route_outlined,
+              ),
+            ),
+            SizedBox(
+              width: itemWidth,
+              child: _DriverSummaryMetric(
+                label: 'Current Speed',
+                value: summary.currentSpeedLabel,
+                icon: Icons.speed_outlined,
+              ),
+            ),
+            SizedBox(
+              width: itemWidth,
+              child: _DriverSummaryMetric(
+                label: 'Next Stop',
+                value: summary.nextStopLabel,
+                icon: Icons.flag_outlined,
+              ),
+            ),
+            SizedBox(
+              width: itemWidth,
+              child: _DriverSummaryMetric(
+                label: 'ETA',
+                value: summary.etaLabel,
+                icon: Icons.schedule_outlined,
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _DriverSummaryMetric extends StatelessWidget {
+  const _DriverSummaryMetric({
+    required this.label,
+    required this.value,
+    required this.icon,
+  });
+
+  final String label;
+  final String value;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF7FAF8),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFFE3E8E4)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 18, color: const Color(0xFF146236)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: const Color(0xFF64716A),
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  value,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    height: 1.15,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+_DriverRouteTiming _timingForDistance({
+  required double distanceMeters,
+  required double? speedKmh,
+  required List<DriverPickupPointSummary> pickupPoints,
+}) {
+  final savedMeters = pickupPoints.fold<double>(
+    0,
+    (total, point) =>
+        total +
+        ((point.distanceFromPreviousMeters != null &&
+                point.distanceFromPreviousMeters! > 0 &&
+                point.durationFromPreviousSeconds != null &&
+                point.durationFromPreviousSeconds! > 0)
+            ? point.distanceFromPreviousMeters!.toDouble()
+            : 0),
+  );
+  final savedSeconds = pickupPoints.fold<double>(
+    0,
+    (total, point) =>
+        total +
+        ((point.distanceFromPreviousMeters != null &&
+                point.distanceFromPreviousMeters! > 0 &&
+                point.durationFromPreviousSeconds != null &&
+                point.durationFromPreviousSeconds! > 0)
+            ? point.durationFromPreviousSeconds!.toDouble()
+            : 0),
+  );
+
+  final isEstimated = speedKmh == null || speedKmh < 5;
+  if (savedMeters > 0 && savedSeconds > 0) {
+    return _DriverRouteTiming(
+      seconds: distanceMeters / (savedMeters / savedSeconds),
+      usesSavedRouteTiming: true,
+      isEstimated: isEstimated,
+    );
+  }
+
+  final calculationSpeedKmh = speedKmh != null && speedKmh >= 5
+      ? speedKmh
+      : 22.0;
+  return _DriverRouteTiming(
+    seconds: distanceMeters / (calculationSpeedKmh / 3.6),
+    usesSavedRouteTiming: false,
+    isEstimated: isEstimated,
+  );
+}
+
+_DriverRouteSnap _nearestSegment(LatLng point, List<LatLng> routePoints) {
+  var nearest = const _DriverRouteSnap(
+    segmentIndex: 0,
+    distanceMeters: double.maxFinite,
+  );
+
+  for (var index = 0; index < routePoints.length - 1; index += 1) {
+    final distance = _distanceToSegmentMeters(
+      point,
+      routePoints[index],
+      routePoints[index + 1],
+    );
+
+    if (distance < nearest.distanceMeters) {
+      nearest = _DriverRouteSnap(segmentIndex: index, distanceMeters: distance);
+    }
+  }
+
+  return nearest;
+}
+
+_DriverRouteStopResult? _nextStopForPosition({
+  required List<LatLng> routePoints,
+  required int currentIndex,
+  required String? directionValue,
+  required List<DriverPickupPointSummary> pickupPoints,
+}) {
+  final pickupEntries = pickupPoints
+      .where((pickupPoint) => pickupPoint.latLng != null)
+      .toList(growable: false);
+
+  if (pickupEntries.isEmpty) {
+    return null;
+  }
+
+  final stops = pickupEntries
+      .map(
+        (pickupPoint) => _DriverRouteStopResult(
+          name: pickupPoint.name,
+          targetIndex: _nearestPointIndex(pickupPoint.latLng!, routePoints),
+        ),
+      )
+      .toList(growable: false);
+
+  final outbound = directionValue != 'return';
+  var candidates = stops
+      .where((stop) {
+        return outbound
+            ? stop.targetIndex >= currentIndex
+            : stop.targetIndex <= currentIndex;
+      })
+      .toList(growable: false);
+
+  if (candidates.isEmpty) {
+    candidates = stops;
+  }
+
+  candidates.sort((first, second) {
+    return outbound
+        ? first.targetIndex - second.targetIndex
+        : second.targetIndex - first.targetIndex;
+  });
+
+  return candidates.first;
+}
+
+int _nearestPointIndex(LatLng point, List<LatLng> routePoints) {
+  var nearestIndex = 0;
+  var nearestDistance = double.maxFinite;
+
+  for (var index = 0; index < routePoints.length; index += 1) {
+    final distance = _distanceMeters(point, routePoints[index]);
+    if (distance < nearestDistance) {
+      nearestIndex = index;
+      nearestDistance = distance;
+    }
+  }
+
+  return nearestIndex;
+}
+
+double _remainingDistanceMeters(
+  LatLng busPosition,
+  int snapIndex,
+  int targetIndex,
+  List<LatLng> routePoints,
+) {
+  if (snapIndex == targetIndex) {
+    return 0;
+  }
+
+  var total = 0.0;
+  if (snapIndex < targetIndex) {
+    total += _distanceMeters(busPosition, routePoints[snapIndex + 1]);
+    for (var index = snapIndex + 1; index < targetIndex; index += 1) {
+      total += _distanceMeters(routePoints[index], routePoints[index + 1]);
+    }
+  } else {
+    total += _distanceMeters(busPosition, routePoints[snapIndex]);
+    for (var index = snapIndex; index > targetIndex; index -= 1) {
+      total += _distanceMeters(routePoints[index], routePoints[index - 1]);
+    }
+  }
+
+  return total;
+}
+
+double _distanceToSegmentMeters(LatLng point, LatLng start, LatLng end) {
+  final segmentLength = _distanceMeters(start, end);
+  if (segmentLength == 0) {
+    return _distanceMeters(point, start);
+  }
+
+  final projection = _segmentProjectionFraction(
+    point,
+    start,
+    end,
+  ).clamp(0.0, 1.0);
+  final closest = _interpolate(start, end, projection);
+  return _distanceMeters(point, closest);
+}
+
+double _segmentProjectionFraction(LatLng point, LatLng start, LatLng end) {
+  const metersPerDegreeLat = 111320.0;
+  final meanLatitude =
+      ((start.latitude + end.latitude + point.latitude) / 3) * math.pi / 180;
+  final metersPerDegreeLng = metersPerDegreeLat * math.cos(meanLatitude);
+  final sx = start.longitude * metersPerDegreeLng;
+  final sy = start.latitude * metersPerDegreeLat;
+  final ex = end.longitude * metersPerDegreeLng;
+  final ey = end.latitude * metersPerDegreeLat;
+  final px = point.longitude * metersPerDegreeLng;
+  final py = point.latitude * metersPerDegreeLat;
+  final dx = ex - sx;
+  final dy = ey - sy;
+  final lengthSquared = dx * dx + dy * dy;
+
+  if (lengthSquared == 0) {
+    return 0;
+  }
+
+  return ((px - sx) * dx + (py - sy) * dy) / lengthSquared;
+}
+
+LatLng _interpolate(LatLng start, LatLng end, double fraction) {
+  return LatLng(
+    start.latitude + (end.latitude - start.latitude) * fraction,
+    start.longitude + (end.longitude - start.longitude) * fraction,
+  );
+}
+
+double _distanceMeters(LatLng first, LatLng second) {
+  const earthRadiusMeters = 6371000.0;
+  final firstLat = first.latitude * math.pi / 180;
+  final secondLat = second.latitude * math.pi / 180;
+  final deltaLat = (second.latitude - first.latitude) * math.pi / 180;
+  final deltaLng = (second.longitude - first.longitude) * math.pi / 180;
+  final haversine =
+      math.sin(deltaLat / 2) * math.sin(deltaLat / 2) +
+      math.cos(firstLat) *
+          math.cos(secondLat) *
+          math.sin(deltaLng / 2) *
+          math.sin(deltaLng / 2);
+
+  return earthRadiusMeters *
+      2 *
+      math.atan2(math.sqrt(haversine), math.sqrt(1 - haversine));
+}
+
+String _etaText(double seconds, bool isEstimated) {
+  final minutes = (seconds / 60).round();
+  final suffix = isEstimated ? ' (Estimated)' : '';
+
+  if (minutes < 1) {
+    return '< 1 min$suffix';
+  }
+
+  return '$minutes ${minutes == 1 ? 'min' : 'mins'}$suffix';
+}
+
+class _DriverRouteTiming {
+  const _DriverRouteTiming({
+    required this.seconds,
+    required this.usesSavedRouteTiming,
+    required this.isEstimated,
+  });
+
+  final double seconds;
+  final bool usesSavedRouteTiming;
+  final bool isEstimated;
+}
+
+class _DriverRouteSnap {
+  const _DriverRouteSnap({
+    required this.segmentIndex,
+    required this.distanceMeters,
+  });
+
+  final int segmentIndex;
+  final double distanceMeters;
+}
+
+class _DriverRouteStopResult {
+  const _DriverRouteStopResult({required this.name, required this.targetIndex});
+
+  final String name;
+  final int targetIndex;
+}
+
+Future<void> _fitVisibleMapPoints(
+  GoogleMapController controller,
+  List<LatLng> points,
+) async {
+  if (points.length < 2) {
+    return;
+  }
+
+  await Future<void>.delayed(const Duration(milliseconds: 350));
+
+  try {
+    await controller.animateCamera(
+      CameraUpdate.newLatLngBounds(_boundsForLatLngs(points), 48),
+    );
+  } catch (_) {
+    // Some devices need the map to finish layout first; the initial camera still works.
+  }
+}
+
+LatLngBounds _boundsForLatLngs(List<LatLng> points) {
+  var south = points.first.latitude;
+  var north = points.first.latitude;
+  var west = points.first.longitude;
+  var east = points.first.longitude;
+
+  for (final point in points.skip(1)) {
+    south = point.latitude < south ? point.latitude : south;
+    north = point.latitude > north ? point.latitude : north;
+    west = point.longitude < west ? point.longitude : west;
+    east = point.longitude > east ? point.longitude : east;
+  }
+
+  return LatLngBounds(
+    southwest: LatLng(south, west),
+    northeast: LatLng(north, east),
+  );
+}
+
+List<LatLng> _decodeEncodedPolyline(String encoded) {
+  if (encoded.trim().isEmpty) {
+    return const <LatLng>[];
+  }
+
+  final points = <LatLng>[];
+  var index = 0;
+  var latitude = 0;
+  var longitude = 0;
+
+  while (index < encoded.length) {
+    final latitudeResult = _decodePolylineValue(encoded, index);
+    if (latitudeResult == null) {
+      return const <LatLng>[];
+    }
+    index = latitudeResult.nextIndex;
+    latitude += latitudeResult.value;
+
+    final longitudeResult = _decodePolylineValue(encoded, index);
+    if (longitudeResult == null) {
+      return const <LatLng>[];
+    }
+    index = longitudeResult.nextIndex;
+    longitude += longitudeResult.value;
+
+    points.add(LatLng(latitude / 1E5, longitude / 1E5));
+  }
+
+  return points;
+}
+
+_PolylineDecodeResult? _decodePolylineValue(String encoded, int startIndex) {
+  var index = startIndex;
+  var result = 0;
+  var shift = 0;
+
+  while (index < encoded.length) {
+    final byte = encoded.codeUnitAt(index++) - 63;
+    result |= (byte & 0x1F) << shift;
+    shift += 5;
+
+    if (byte < 0x20) {
+      final value = (result & 1) != 0 ? ~(result >> 1) : result >> 1;
+      return _PolylineDecodeResult(value: value, nextIndex: index);
+    }
+  }
+
+  return null;
+}
+
+class _PolylineDecodeResult {
+  const _PolylineDecodeResult({required this.value, required this.nextIndex});
+
+  final int value;
+  final int nextIndex;
+}
+
+class _DriverMapFallbackPanel extends StatelessWidget {
+  const _DriverMapFallbackPanel({
+    required this.icon,
+    required this.title,
+    required this.message,
+  });
+
+  final IconData icon;
+  final String title;
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      constraints: const BoxConstraints(minHeight: 300),
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(8),
+        color: const Color(0xFFEAF4EE),
+        border: Border.all(color: Colors.green.shade100),
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(icon, size: 48, color: const Color(0xFF146236)),
+          const SizedBox(height: 12),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: Theme.of(
+              context,
+            ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.grey.shade700),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+bool get _canRenderDriverGoogleMap {
+  return !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+}
+
+Future<BitmapDescriptor> _createBusMarkerIcon() async {
+  const markerWidth = 42.0;
+  const markerHeight = 42.0;
+  const busBody = Rect.fromLTWH(4, 6, 34, 26);
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+
+  final shadowPaint = Paint()
+    ..color = const Color(0x3D000000)
+    ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4);
+  canvas.drawOval(const Rect.fromLTWH(8, 34, 26, 6), shadowPaint);
+
+  final outlinePaint = Paint()..color = const Color(0xFF6D3F00);
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(busBody.inflate(1.5), const Radius.circular(7)),
+    outlinePaint,
+  );
+
+  final bodyPaint = Paint()..color = const Color(0xFFFFB300);
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(busBody, const Radius.circular(6)),
+    bodyPaint,
+  );
+
+  final windshieldPaint = Paint()..color = const Color(0xFFFFF8E1);
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(
+      const Rect.fromLTWH(8, 10, 26, 9),
+      const Radius.circular(3),
+    ),
+    windshieldPaint,
+  );
+
+  final dividerPaint = Paint()
+    ..color = const Color(0xFF6D3F00)
+    ..strokeWidth = 1.2;
+  canvas.drawLine(const Offset(21, 10), const Offset(21, 19), dividerPaint);
+
+  final signPaint = Paint()..color = const Color(0xFFFFFFFF);
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(
+      const Rect.fromLTWH(11, 22, 20, 4),
+      const Radius.circular(2),
+    ),
+    signPaint,
+  );
+
+  final wheelPaint = Paint()..color = const Color(0xFF263238);
+  canvas.drawCircle(const Offset(13, 34), 4.8, wheelPaint);
+  canvas.drawCircle(const Offset(29, 34), 4.8, wheelPaint);
+
+  final hubPaint = Paint()..color = const Color(0xFFCFD8DC);
+  canvas.drawCircle(const Offset(13, 34), 1.7, hubPaint);
+  canvas.drawCircle(const Offset(29, 34), 1.7, hubPaint);
+
+  final picture = recorder.endRecording();
+  final image = await picture.toImage(
+    markerWidth.toInt(),
+    markerHeight.toInt(),
+  );
+  final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+
+  if (bytes == null) {
+    return BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueOrange);
+  }
+
+  final data = Uint8List.view(bytes.buffer);
+  return BitmapDescriptor.bytes(data);
+}
+
+Future<BitmapDescriptor> _createRouteCircleMarkerIcon({
+  required String label,
+  required Color color,
+}) async {
+  const markerSize = 34.0;
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+
+  final shadowPaint = Paint()
+    ..color = const Color(0x33000000)
+    ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2);
+  canvas.drawCircle(const Offset(17, 18), 13, shadowPaint);
+
+  final fillPaint = Paint()..color = color;
+  canvas.drawCircle(const Offset(17, 17), 13, fillPaint);
+
+  final borderPaint = Paint()
+    ..color = Colors.white
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2;
+  canvas.drawCircle(const Offset(17, 17), 13, borderPaint);
+
+  final textPainter = TextPainter(
+    text: TextSpan(
+      text: label,
+      style: const TextStyle(
+        color: Colors.white,
+        fontSize: 15,
+        fontWeight: FontWeight.w800,
+      ),
+    ),
+    textAlign: TextAlign.center,
+    textDirection: TextDirection.ltr,
+  )..layout();
+
+  textPainter.paint(
+    canvas,
+    Offset(17 - textPainter.width / 2, 17 - textPainter.height / 2),
+  );
+
+  final picture = recorder.endRecording();
+  final image = await picture.toImage(markerSize.toInt(), markerSize.toInt());
+  final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+
+  if (bytes == null) {
+    return BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueBlue);
+  }
+
+  final data = Uint8List.view(bytes.buffer);
+  return BitmapDescriptor.bytes(data);
 }
 
 class _QrValidationEntryCard extends StatelessWidget {
@@ -2645,4 +4333,12 @@ int? _nullableInt(Object? value) {
   }
 
   return int.tryParse(value.toString());
+}
+
+double? _doubleOrNull(Object? value) {
+  if (value is num) {
+    return value.toDouble();
+  }
+
+  return double.tryParse(value?.toString() ?? '');
 }

@@ -251,6 +251,9 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
                           apiClient: widget.apiClient,
                           parent: dashboard.parent,
                           summary: dashboard.busTripSummary!,
+                          activeWaitingState: dashboard.activeWaitingState,
+                          latestBoarding: dashboard.latestBoarding,
+                          pickupPoints: dashboard.pickupPoints,
                         ),
                       ],
                       const SizedBox(height: 16),
@@ -291,6 +294,7 @@ class ParentDashboardData {
     required this.activeWaitingState,
     required this.latestCannotWaitState,
     required this.latestBoarding,
+    required this.pickupPoints,
     required this.announcements,
   });
 
@@ -301,6 +305,7 @@ class ParentDashboardData {
   final ParentWaitingState? activeWaitingState;
   final ParentCannotWaitState? latestCannotWaitState;
   final ParentBoardingSummary? latestBoarding;
+  final List<PickupPointMapData> pickupPoints;
   final List<ParentAnnouncementSummary> announcements;
 
   bool get canShowLiveTracking {
@@ -333,6 +338,10 @@ class ParentDashboardData {
         json['latest_boarding'],
         ParentBoardingSummary.fromJson,
       ),
+      pickupPoints: _listOf(
+        json['pickup_points'],
+        parentPickupPointMapDataFromJson,
+      ),
       announcements: _listOf(
         json['announcements'],
         ParentAnnouncementSummary.fromJson,
@@ -349,6 +358,7 @@ class ParentDashboardData {
       activeWaitingState: update.activeWaitingState,
       latestCannotWaitState: update.latestCannotWaitState,
       latestBoarding: update.latestBoarding ?? latestBoarding,
+      pickupPoints: pickupPoints,
       announcements: announcements,
     );
   }
@@ -451,6 +461,7 @@ class BusTripSummary {
     required this.busName,
     required this.plateNumber,
     required this.routeName,
+    required this.routeMap,
     required this.driverName,
     required this.tripStatus,
     required this.tripDirection,
@@ -460,6 +471,7 @@ class BusTripSummary {
   final String busName;
   final String plateNumber;
   final String routeName;
+  final RouteMapData? routeMap;
   final String driverName;
   final String tripStatus;
   final String tripDirection;
@@ -475,6 +487,7 @@ class BusTripSummary {
       busName: _string(bus['bus_name'], 'No bus context'),
       plateNumber: _string(bus['plate_number'], 'N/A'),
       routeName: _string(route['route_name'], 'No route assigned'),
+      routeMap: route.isEmpty ? null : RouteMapData.fromJson(route),
       driverName: _string(driver['full_name'], 'Driver unavailable'),
       tripStatus: _label(_string(trip['trip_status'], 'No Active Trip')),
       tripDirection: _directionLabel(_string(trip['trip_direction'])),
@@ -482,18 +495,34 @@ class BusTripSummary {
   }
 }
 
+PickupPointMapData parentPickupPointMapDataFromJson(Map<String, dynamic> json) {
+  return PickupPointMapData(
+    id: _nullableInt(json['id']) ?? 0,
+    name: _string(json['pickup_point_name'], 'Pickup point'),
+    latitude: _doubleOrNull(json['latitude']),
+    longitude: _doubleOrNull(json['longitude']),
+    radiusMeters: _doubleOrNull(json['radius_meters']),
+  );
+}
+
 class ParentWaitingState {
   const ParentWaitingState({
     required this.actionLabel,
     required this.busName,
+    required this.pickupPointId,
     required this.pickupPointName,
+    required this.pickupPointLatitude,
+    required this.pickupPointLongitude,
     required this.driverResponseLabel,
     required this.requestedAt,
   });
 
   final String actionLabel;
   final String busName;
+  final int? pickupPointId;
   final String pickupPointName;
+  final double? pickupPointLatitude;
+  final double? pickupPointLongitude;
   final String driverResponseLabel;
   final String requestedAt;
 
@@ -504,10 +533,13 @@ class ParentWaitingState {
     return ParentWaitingState(
       actionLabel: _string(json['action_label'], 'Active request'),
       busName: _string(json['bus_name'], _string(bus['bus_name'], 'N/A')),
+      pickupPointId: _nullableInt(json['pickup_point_id']),
       pickupPointName: _string(
         pickupPoint['pickup_point_name'],
         _string(json['pickup_point_name'], 'N/A'),
       ),
+      pickupPointLatitude: _doubleOrNull(pickupPoint['latitude']),
+      pickupPointLongitude: _doubleOrNull(pickupPoint['longitude']),
       driverResponseLabel: _string(
         json['driver_response_label'],
         'Waiting for driver response',
@@ -544,6 +576,9 @@ class ParentBoardingSummary {
     required this.busName,
     required this.routeName,
     required this.pickupPointName,
+    required this.pickupPointId,
+    required this.pickupPointLatitude,
+    required this.pickupPointLongitude,
   });
 
   final String boardingStatus;
@@ -551,6 +586,9 @@ class ParentBoardingSummary {
   final String busName;
   final String routeName;
   final String pickupPointName;
+  final int? pickupPointId;
+  final double? pickupPointLatitude;
+  final double? pickupPointLongitude;
 
   factory ParentBoardingSummary.fromJson(Map<String, dynamic> json) {
     return ParentBoardingSummary(
@@ -562,6 +600,9 @@ class ParentBoardingSummary {
       busName: _string(json['bus_name'], 'N/A'),
       routeName: _string(json['route_name'], 'N/A'),
       pickupPointName: _string(json['pickup_point_name'], 'N/A'),
+      pickupPointId: _nullableInt(json['pickup_point_id']),
+      pickupPointLatitude: _doubleOrNull(json['pickup_point_latitude']),
+      pickupPointLongitude: _doubleOrNull(json['pickup_point_longitude']),
     );
   }
 }
@@ -878,12 +919,18 @@ class _ParentLiveTrackingCard extends StatelessWidget {
     required this.apiClient,
     required this.parent,
     required this.summary,
+    required this.activeWaitingState,
+    required this.latestBoarding,
+    required this.pickupPoints,
   });
 
   final AuthSessionData session;
   final ApiClient apiClient;
   final ParentSummary parent;
   final BusTripSummary summary;
+  final ParentWaitingState? activeWaitingState;
+  final ParentBoardingSummary? latestBoarding;
+  final List<PickupPointMapData> pickupPoints;
 
   @override
   Widget build(BuildContext context) {
@@ -901,10 +948,21 @@ class _ParentLiveTrackingCard extends StatelessWidget {
           apiClient: apiClient,
           barangayId: parent.barangayId,
           selectedBusId: summary.busId!,
+          showEtaPanel: true,
           fallbackBusName: summary.busName,
           fallbackRouteName: summary.routeName,
           fallbackDriverName: summary.driverName,
           showDriverInSummary: true,
+          routeMap: summary.routeMap,
+          activePickupPointId: activeWaitingState?.pickupPointId,
+          activePickupPointLatitude: activeWaitingState?.pickupPointLatitude,
+          activePickupPointLongitude: activeWaitingState?.pickupPointLongitude,
+          latestBoardingPickupPointId: latestBoarding?.pickupPointId,
+          latestBoardingPickupPointLatitude:
+              latestBoarding?.pickupPointLatitude,
+          latestBoardingPickupPointLongitude:
+              latestBoarding?.pickupPointLongitude,
+          pickupPoints: pickupPoints,
         ),
       ],
     );
@@ -1373,4 +1431,12 @@ int? _nullableInt(Object? value) {
   }
 
   return int.tryParse(value.toString());
+}
+
+double? _doubleOrNull(Object? value) {
+  if (value is num) {
+    return value.toDouble();
+  }
+
+  return double.tryParse(value?.toString() ?? '');
 }

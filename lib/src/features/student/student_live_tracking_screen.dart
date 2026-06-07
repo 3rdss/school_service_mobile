@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart' as firebase_auth;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 
@@ -16,20 +19,38 @@ class StudentLiveTrackingPreview extends StatefulWidget {
     required this.session,
     required this.barangayId,
     required this.selectedBusId,
+    this.showEtaPanel = false,
     this.fallbackBusName,
     this.fallbackRouteName,
     this.fallbackDriverName,
     this.showDriverInSummary = false,
+    this.routeMap,
+    this.activePickupPointId,
+    this.activePickupPointLatitude,
+    this.activePickupPointLongitude,
+    this.latestBoardingPickupPointId,
+    this.latestBoardingPickupPointLatitude,
+    this.latestBoardingPickupPointLongitude,
+    this.pickupPoints = const <PickupPointMapData>[],
     this.apiClient = const ApiClient(),
   });
 
   final AuthSessionData session;
   final int? barangayId;
   final int selectedBusId;
+  final bool showEtaPanel;
   final String? fallbackBusName;
   final String? fallbackRouteName;
   final String? fallbackDriverName;
   final bool showDriverInSummary;
+  final RouteMapData? routeMap;
+  final int? activePickupPointId;
+  final double? activePickupPointLatitude;
+  final double? activePickupPointLongitude;
+  final int? latestBoardingPickupPointId;
+  final double? latestBoardingPickupPointLatitude;
+  final double? latestBoardingPickupPointLongitude;
+  final List<PickupPointMapData> pickupPoints;
   final ApiClient apiClient;
 
   @override
@@ -188,10 +209,21 @@ class _StudentLiveTrackingPreviewState
         _LiveBusDocumentView(
           stream: _liveBusStream(),
           compact: true,
+          showEtaPanel: widget.showEtaPanel,
           fallbackBusName: widget.fallbackBusName,
           fallbackRouteName: widget.fallbackRouteName,
           fallbackDriverName: widget.fallbackDriverName,
           showDriverInSummary: widget.showDriverInSummary,
+          routeMap: widget.routeMap,
+          activePickupPointId: widget.activePickupPointId,
+          activePickupPointLatitude: widget.activePickupPointLatitude,
+          activePickupPointLongitude: widget.activePickupPointLongitude,
+          latestBoardingPickupPointId: widget.latestBoardingPickupPointId,
+          latestBoardingPickupPointLatitude:
+              widget.latestBoardingPickupPointLatitude,
+          latestBoardingPickupPointLongitude:
+              widget.latestBoardingPickupPointLongitude,
+          pickupPoints: widget.pickupPoints,
         ),
       ],
     );
@@ -492,6 +524,7 @@ class _StudentLiveTrackingScreenState extends State<StudentLiveTrackingScreen> {
                           stream: _liveBusStream(),
                           fallbackBusName: selectedBus?.busName,
                           fallbackRouteName: selectedBus?.routeName,
+                          routeMap: selectedBus?.routeMap,
                         ),
                       ],
                     ],
@@ -566,18 +599,36 @@ class _LiveBusDocumentView extends StatefulWidget {
   const _LiveBusDocumentView({
     required this.stream,
     this.compact = false,
+    this.showEtaPanel = false,
     this.fallbackBusName,
     this.fallbackRouteName,
     this.fallbackDriverName,
     this.showDriverInSummary = false,
+    this.routeMap,
+    this.activePickupPointId,
+    this.activePickupPointLatitude,
+    this.activePickupPointLongitude,
+    this.latestBoardingPickupPointId,
+    this.latestBoardingPickupPointLatitude,
+    this.latestBoardingPickupPointLongitude,
+    this.pickupPoints = const <PickupPointMapData>[],
   });
 
   final Stream<DocumentSnapshot<Map<String, dynamic>>>? stream;
   final bool compact;
+  final bool showEtaPanel;
   final String? fallbackBusName;
   final String? fallbackRouteName;
   final String? fallbackDriverName;
   final bool showDriverInSummary;
+  final RouteMapData? routeMap;
+  final int? activePickupPointId;
+  final double? activePickupPointLatitude;
+  final double? activePickupPointLongitude;
+  final int? latestBoardingPickupPointId;
+  final double? latestBoardingPickupPointLatitude;
+  final double? latestBoardingPickupPointLongitude;
+  final List<PickupPointMapData> pickupPoints;
 
   @override
   State<_LiveBusDocumentView> createState() => _LiveBusDocumentViewState();
@@ -615,6 +666,17 @@ class _LiveBusDocumentViewState extends State<_LiveBusDocumentView> {
               data: lastData,
               compact: widget.compact,
               showDriverInSummary: widget.showDriverInSummary,
+              showEtaPanel: widget.showEtaPanel,
+              routeMap: widget.routeMap,
+              activePickupPointId: widget.activePickupPointId,
+              activePickupPointLatitude: widget.activePickupPointLatitude,
+              activePickupPointLongitude: widget.activePickupPointLongitude,
+              latestBoardingPickupPointId: widget.latestBoardingPickupPointId,
+              latestBoardingPickupPointLatitude:
+                  widget.latestBoardingPickupPointLatitude,
+              latestBoardingPickupPointLongitude:
+                  widget.latestBoardingPickupPointLongitude,
+              pickupPoints: widget.pickupPoints,
             );
           }
 
@@ -647,6 +709,17 @@ class _LiveBusDocumentViewState extends State<_LiveBusDocumentView> {
           data: liveData,
           compact: widget.compact,
           showDriverInSummary: widget.showDriverInSummary,
+          showEtaPanel: widget.showEtaPanel,
+          routeMap: widget.routeMap,
+          activePickupPointId: widget.activePickupPointId,
+          activePickupPointLatitude: widget.activePickupPointLatitude,
+          activePickupPointLongitude: widget.activePickupPointLongitude,
+          latestBoardingPickupPointId: widget.latestBoardingPickupPointId,
+          latestBoardingPickupPointLatitude:
+              widget.latestBoardingPickupPointLatitude,
+          latestBoardingPickupPointLongitude:
+              widget.latestBoardingPickupPointLongitude,
+          pickupPoints: widget.pickupPoints,
         );
       },
     );
@@ -657,12 +730,30 @@ class _LiveBusCard extends StatelessWidget {
   const _LiveBusCard({
     required this.data,
     this.compact = false,
+    this.showEtaPanel = false,
     this.showDriverInSummary = false,
+    this.routeMap,
+    this.activePickupPointId,
+    this.activePickupPointLatitude,
+    this.activePickupPointLongitude,
+    this.latestBoardingPickupPointId,
+    this.latestBoardingPickupPointLatitude,
+    this.latestBoardingPickupPointLongitude,
+    this.pickupPoints = const <PickupPointMapData>[],
   });
 
   final LiveBusSnapshot data;
   final bool compact;
+  final bool showEtaPanel;
   final bool showDriverInSummary;
+  final RouteMapData? routeMap;
+  final int? activePickupPointId;
+  final double? activePickupPointLatitude;
+  final double? activePickupPointLongitude;
+  final int? latestBoardingPickupPointId;
+  final double? latestBoardingPickupPointLatitude;
+  final double? latestBoardingPickupPointLongitude;
+  final List<PickupPointMapData> pickupPoints;
 
   @override
   Widget build(BuildContext context) {
@@ -699,7 +790,20 @@ class _LiveBusCard extends StatelessWidget {
           ),
           const SizedBox(height: 16),
         ],
-        _LiveMapPanel(data: data, compact: compact),
+        _LiveMapPanel(
+          data: data,
+          compact: compact,
+          showEtaPanel: showEtaPanel,
+          routeMap: routeMap,
+          activePickupPointId: activePickupPointId,
+          activePickupPointLatitude: activePickupPointLatitude,
+          activePickupPointLongitude: activePickupPointLongitude,
+          latestBoardingPickupPointId: latestBoardingPickupPointId,
+          latestBoardingPickupPointLatitude: latestBoardingPickupPointLatitude,
+          latestBoardingPickupPointLongitude:
+              latestBoardingPickupPointLongitude,
+          pickupPoints: pickupPoints,
+        ),
         const SizedBox(height: 12),
         Container(
           padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
@@ -753,15 +857,96 @@ class _LiveBusCard extends StatelessWidget {
   }
 }
 
-class _LiveMapPanel extends StatelessWidget {
-  const _LiveMapPanel({required this.data, this.compact = false});
+class _LiveMapPanel extends StatefulWidget {
+  const _LiveMapPanel({
+    required this.data,
+    this.compact = false,
+    this.showEtaPanel = false,
+    this.routeMap,
+    this.activePickupPointId,
+    this.activePickupPointLatitude,
+    this.activePickupPointLongitude,
+    this.latestBoardingPickupPointId,
+    this.latestBoardingPickupPointLatitude,
+    this.latestBoardingPickupPointLongitude,
+    this.pickupPoints = const <PickupPointMapData>[],
+  });
 
   final LiveBusSnapshot data;
   final bool compact;
+  final bool showEtaPanel;
+  final RouteMapData? routeMap;
+  final int? activePickupPointId;
+  final double? activePickupPointLatitude;
+  final double? activePickupPointLongitude;
+  final int? latestBoardingPickupPointId;
+  final double? latestBoardingPickupPointLatitude;
+  final double? latestBoardingPickupPointLongitude;
+  final List<PickupPointMapData> pickupPoints;
+
+  @override
+  State<_LiveMapPanel> createState() => _LiveMapPanelState();
+}
+
+class _LiveMapPanelState extends State<_LiveMapPanel> {
+  BitmapDescriptor? _busMarkerIcon;
+  BitmapDescriptor? _routeStartMarkerIcon;
+  BitmapDescriptor? _routeEndMarkerIcon;
+  PickupPointMapData? _manualSelectedPickupPoint;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadMarkerIcons());
+  }
+
+  Future<void> _loadMarkerIcons() async {
+    final busIcon = await _createBusMarkerIcon();
+    final startIcon = await _createRouteCircleMarkerIcon(
+      label: 'S',
+      color: const Color(0xFF0D6EFD),
+    );
+    final endIcon = await _createRouteCircleMarkerIcon(
+      label: 'E',
+      color: const Color(0xFFDC3545),
+    );
+
+    if (!mounted) {
+      return;
+    }
+
+    setState(() {
+      _busMarkerIcon = busIcon;
+      _routeStartMarkerIcon = startIcon;
+      _routeEndMarkerIcon = endIcon;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
+    final data = widget.data;
+    final compact = widget.compact;
+    final routeMap = widget.routeMap;
+    final pickupPoints = widget.pickupPoints
+        .where((pickupPoint) => pickupPoint.latLng != null)
+        .toList(growable: false);
     final position = data.latLng;
+    final activeRequestPickupPoint = _pickupPointFromActiveWaitingState(
+      pickupPoints,
+      widget.activePickupPointId,
+      widget.activePickupPointLatitude,
+      widget.activePickupPointLongitude,
+    );
+    final latestBoardingPickupPoint = _pickupPointFromIdentifier(
+      pickupPoints,
+      widget.latestBoardingPickupPointId,
+      widget.latestBoardingPickupPointLatitude,
+      widget.latestBoardingPickupPointLongitude,
+    );
+    final selectedPickupPoint =
+        _manualSelectedPickupPoint ??
+        activeRequestPickupPoint ??
+        latestBoardingPickupPoint;
 
     if (position == null) {
       return _LocationFallbackPanel(data: data, compact: compact);
@@ -776,75 +961,873 @@ class _LiveMapPanel extends StatelessWidget {
       );
     }
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(8),
-      child: SizedBox(
-        height: compact ? 300 : 320,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            GoogleMap(
-              initialCameraPosition: CameraPosition(target: position, zoom: 16),
-              markers: {
-                Marker(
-                  markerId: const MarkerId('live_bus'),
-                  position: position,
-                  infoWindow: InfoWindow(
-                    title: data.busName,
-                    snippet: data.tripStatus,
+    final routePolylinePoints = routeMap?.polylinePoints ?? const <LatLng>[];
+    final routeStart = routeMap?.routeStartLatLng;
+    final routeEnd = routeMap?.routeEndLatLng;
+    final fallbackRoutePoints = routeStart != null && routeEnd != null
+        ? <LatLng>[routeStart, routeEnd]
+        : const <LatLng>[];
+    final routePoints = routePolylinePoints.length >= 2
+        ? routePolylinePoints
+        : fallbackRoutePoints;
+    final eta = StudentEtaCalculator.calculate(
+      busPosition: position,
+      routePoints: routePoints,
+      routeStart: routeStart,
+      routeEnd: routeEnd,
+      tripDirection: data.tripDirectionValue,
+      speedKmh: data.speedKmh,
+      pickupPoints: pickupPoints,
+      selectedPickupPoint: selectedPickupPoint,
+      activePickupPoint: activeRequestPickupPoint,
+      latestBoardingPickupPoint: latestBoardingPickupPoint,
+    );
+    final visiblePoints = <LatLng>[
+      position,
+      ...routePoints,
+      for (final pickupPoint in pickupPoints) pickupPoint.latLng!,
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: SizedBox(
+            height: compact ? 300 : 320,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                GoogleMap(
+                  initialCameraPosition: CameraPosition(
+                    target: position,
+                    zoom: 16,
                   ),
-                ),
-              },
-              myLocationButtonEnabled: false,
-              myLocationEnabled: false,
-              mapToolbarEnabled: false,
-              zoomControlsEnabled: false,
-              compassEnabled: false,
-            ),
-            Positioned(
-              left: 12,
-              right: 12,
-              bottom: 12,
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: Colors.white.withAlpha(238),
-                    borderRadius: BorderRadius.circular(999),
-                    boxShadow: const [
-                      BoxShadow(
-                        blurRadius: 10,
-                        offset: Offset(0, 2),
-                        color: Color(0x22000000),
+                  onMapCreated: (controller) {
+                    unawaited(_fitLiveMapPoints(controller, visiblePoints));
+                  },
+                  markers: {
+                    Marker(
+                      markerId: const MarkerId('live_bus'),
+                      position: position,
+                      zIndexInt: 30,
+                      icon:
+                          _busMarkerIcon ??
+                          BitmapDescriptor.defaultMarkerWithHue(
+                            BitmapDescriptor.hueOrange,
+                          ),
+                      infoWindow: InfoWindow(
+                        title: data.busName,
+                        snippet: data.tripStatus,
                       ),
-                    ],
-                  ),
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.my_location_outlined,
-                          size: 18,
-                          color: Color(0xFF146236),
+                    ),
+                    if (routeStart != null)
+                      Marker(
+                        markerId: const MarkerId('route_start'),
+                        position: routeStart,
+                        zIndexInt: 10,
+                        icon:
+                            _routeStartMarkerIcon ??
+                            BitmapDescriptor.defaultMarkerWithHue(
+                              BitmapDescriptor.hueBlue,
+                            ),
+                        infoWindow: const InfoWindow(title: 'Route Start'),
+                      ),
+                    if (routeEnd != null)
+                      Marker(
+                        markerId: const MarkerId('route_end'),
+                        position: routeEnd,
+                        zIndexInt: 10,
+                        icon:
+                            _routeEndMarkerIcon ??
+                            BitmapDescriptor.defaultMarkerWithHue(
+                              BitmapDescriptor.hueRed,
+                            ),
+                        infoWindow: const InfoWindow(title: 'Route End'),
+                      ),
+                    for (final pickupPoint in pickupPoints)
+                      Marker(
+                        markerId: MarkerId('pickup_${pickupPoint.id}'),
+                        position: pickupPoint.latLng!,
+                        zIndexInt: 20,
+                        icon: BitmapDescriptor.defaultMarkerWithHue(
+                          BitmapDescriptor.hueRed,
                         ),
-                        SizedBox(width: 6),
-                        Text(
-                          'Bus location is updating',
-                          style: TextStyle(fontWeight: FontWeight.w700),
+                        onTap: () {
+                          setState(() {
+                            _manualSelectedPickupPoint = pickupPoint;
+                          });
+                        },
+                        infoWindow: InfoWindow(
+                          title: pickupPoint.name,
+                          snippet: pickupPoint.mapDetailLabel,
                         ),
-                      ],
+                      ),
+                  },
+                  circles: {
+                    for (final pickupPoint in pickupPoints)
+                      if (pickupPoint.radiusMeters != null &&
+                          pickupPoint.radiusMeters! > 0)
+                        Circle(
+                          circleId: CircleId('pickup_radius_${pickupPoint.id}'),
+                          center: pickupPoint.latLng!,
+                          radius: pickupPoint.radiusMeters!,
+                          strokeWidth: 2,
+                          strokeColor: Colors.green.withValues(alpha: 0.55),
+                          fillColor: Colors.green.withValues(alpha: 0.12),
+                        ),
+                  },
+                  polylines: {
+                    if (routePoints.length >= 2)
+                      Polyline(
+                        polylineId: const PolylineId('route_guide'),
+                        points: routePoints,
+                        color: const Color(0xFF0D6EFD),
+                        width: 5,
+                        geodesic: true,
+                      ),
+                  },
+                  gestureRecognizers: {
+                    Factory<OneSequenceGestureRecognizer>(
+                      () => EagerGestureRecognizer(),
+                    ),
+                  },
+                  myLocationButtonEnabled: false,
+                  myLocationEnabled: false,
+                  mapToolbarEnabled: false,
+                  zoomControlsEnabled: false,
+                  zoomGesturesEnabled: true,
+                  scrollGesturesEnabled: true,
+                  rotateGesturesEnabled: true,
+                  tiltGesturesEnabled: true,
+                  compassEnabled: false,
+                ),
+                Positioned(
+                  left: 12,
+                  right: 12,
+                  bottom: 12,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Colors.white.withAlpha(238),
+                        borderRadius: BorderRadius.circular(999),
+                        boxShadow: const [
+                          BoxShadow(
+                            blurRadius: 10,
+                            offset: Offset(0, 2),
+                            color: Color(0x22000000),
+                          ),
+                        ],
+                      ),
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.my_location_outlined,
+                              size: 18,
+                              color: Color(0xFF146236),
+                            ),
+                            SizedBox(width: 6),
+                            Text(
+                              'Bus location is updating',
+                              style: TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                 ),
-              ),
+              ],
             ),
-          ],
+          ),
         ),
+        if (widget.showEtaPanel) ...[
+          const SizedBox(height: 10),
+          StudentEtaPanel(eta: eta),
+        ],
+      ],
+    );
+  }
+}
+
+PickupPointMapData? _pickupPointFromActiveWaitingState(
+  List<PickupPointMapData> pickupPoints,
+  int? pickupPointId,
+  double? pickupPointLatitude,
+  double? pickupPointLongitude,
+) {
+  if (pickupPointId != null) {
+    for (final pickupPoint in pickupPoints) {
+      if (pickupPoint.id == pickupPointId) {
+        return pickupPoint;
+      }
+    }
+  }
+
+  if (pickupPointLatitude != null && pickupPointLongitude != null) {
+    for (final pickupPoint in pickupPoints) {
+      final lat = pickupPoint.latitude;
+      final lng = pickupPoint.longitude;
+      if (lat == null || lng == null) {
+        continue;
+      }
+
+      if ((lat - pickupPointLatitude).abs() < 0.00001 &&
+          (lng - pickupPointLongitude).abs() < 0.00001) {
+        return pickupPoint;
+      }
+    }
+  }
+
+  return null;
+}
+
+PickupPointMapData? _pickupPointFromIdentifier(
+  List<PickupPointMapData> pickupPoints,
+  int? pickupPointId,
+  double? pickupPointLatitude,
+  double? pickupPointLongitude,
+) {
+  if (pickupPointId != null) {
+    for (final pickupPoint in pickupPoints) {
+      if (pickupPoint.id == pickupPointId) {
+        return pickupPoint;
+      }
+    }
+  }
+
+  if (pickupPointLatitude != null && pickupPointLongitude != null) {
+    for (final pickupPoint in pickupPoints) {
+      final lat = pickupPoint.latitude;
+      final lng = pickupPoint.longitude;
+      if (lat == null || lng == null) {
+        continue;
+      }
+
+      if ((lat - pickupPointLatitude).abs() < 0.00001 &&
+          (lng - pickupPointLongitude).abs() < 0.00001) {
+        return pickupPoint;
+      }
+    }
+  }
+
+  return null;
+}
+
+class StudentEtaPanel extends StatelessWidget {
+  const StudentEtaPanel({super.key, required this.eta});
+
+  final StudentEtaResult eta;
+
+  @override
+  Widget build(BuildContext context) {
+    final statusColor = switch (eta.status) {
+      StudentEtaStatus.savedTiming => Colors.green,
+      StudentEtaStatus.estimated => Colors.grey,
+      StudentEtaStatus.offRoute => Colors.red,
+      StudentEtaStatus.unavailable => Colors.orange,
+    };
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FBF9),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFFE1E8E3)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.schedule_outlined,
+                size: 18,
+                color: Color(0xFF146236),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'ETA & Distance',
+                  style: Theme.of(
+                    context,
+                  ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: statusColor.shade50,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: statusColor.shade100),
+                ),
+                child: Text(
+                  eta.statusLabel,
+                  style: TextStyle(
+                    color: statusColor.shade800,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          _EtaMetricRow(
+            label: 'Destination ETA',
+            value: eta.destinationEtaLabel,
+          ),
+          _EtaMetricRow(
+            label: 'Destination distance',
+            value: eta.destinationDistanceLabel,
+          ),
+          const Divider(height: 16),
+          _EtaMetricRow(label: 'Pickup ETA', value: eta.pickupEtaLabel),
+          _EtaMetricRow(
+            label: 'Pickup distance',
+            value: eta.pickupDistanceLabel,
+          ),
+        ],
       ),
     );
   }
+}
+
+class _EtaMetricRow extends StatelessWidget {
+  const _EtaMetricRow({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 132,
+            child: Text(
+              label,
+              style: TextStyle(
+                color: Colors.grey.shade700,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+enum StudentEtaStatus { savedTiming, estimated, offRoute, unavailable }
+
+class StudentEtaResult {
+  const StudentEtaResult({
+    required this.destinationEtaLabel,
+    required this.destinationDistanceLabel,
+    required this.pickupEtaLabel,
+    required this.pickupDistanceLabel,
+    required this.status,
+  });
+
+  final String destinationEtaLabel;
+  final String destinationDistanceLabel;
+  final String pickupEtaLabel;
+  final String pickupDistanceLabel;
+  final StudentEtaStatus status;
+
+  String get statusLabel {
+    return switch (status) {
+      StudentEtaStatus.savedTiming => 'Using saved route timing',
+      StudentEtaStatus.estimated => 'Estimated',
+      StudentEtaStatus.offRoute => 'Bus off route',
+      StudentEtaStatus.unavailable => 'ETA unavailable',
+    };
+  }
+
+  static const unavailable = StudentEtaResult(
+    destinationEtaLabel: 'ETA unavailable',
+    destinationDistanceLabel: '-',
+    pickupEtaLabel: 'Select pickup marker for ETA',
+    pickupDistanceLabel: '-',
+    status: StudentEtaStatus.unavailable,
+  );
+}
+
+class StudentEtaCalculator {
+  const StudentEtaCalculator._();
+
+  static StudentEtaResult calculate({
+    required LatLng busPosition,
+    required List<LatLng> routePoints,
+    required LatLng? routeStart,
+    required LatLng? routeEnd,
+    required String tripDirection,
+    required double? speedKmh,
+    required List<PickupPointMapData> pickupPoints,
+    required PickupPointMapData? selectedPickupPoint,
+    required PickupPointMapData? activePickupPoint,
+    required PickupPointMapData? latestBoardingPickupPoint,
+  }) {
+    if (routePoints.length < 2) {
+      return StudentEtaResult.unavailable;
+    }
+
+    final busSnap = _nearestSegment(busPosition, routePoints);
+    if (busSnap.distanceMeters > 200) {
+      return const StudentEtaResult(
+        destinationEtaLabel: 'Bus off route',
+        destinationDistanceLabel: 'More than 200 m from saved route',
+        pickupEtaLabel: 'ETA unavailable',
+        pickupDistanceLabel: 'More than 200 m from saved route',
+        status: StudentEtaStatus.offRoute,
+      );
+    }
+
+    final isReturn = tripDirection == 'return';
+    final destinationIndex = isReturn ? 0 : routePoints.length - 1;
+    final destinationName = isReturn ? 'Barangay Hall' : 'School';
+    final destinationDistance = _remainingDistanceMeters(
+      busPosition,
+      busSnap.segmentIndex,
+      destinationIndex,
+      routePoints,
+    );
+    final timing = _timingForDistance(
+      distanceMeters: destinationDistance,
+      speedKmh: speedKmh,
+      pickupPoints: pickupPoints,
+    );
+
+    final selectedLatLng = selectedPickupPoint?.latLng;
+    String pickupEtaLabel = 'Select pickup marker for ETA';
+    String pickupDistanceLabel = '-';
+
+    if (selectedPickupPoint != null && selectedLatLng != null) {
+      final targetIndex = _nearestPointIndex(selectedLatLng, routePoints);
+      final pickupDistance = _remainingDistanceMeters(
+        busPosition,
+        busSnap.segmentIndex,
+        targetIndex,
+        routePoints,
+      );
+      final pickupTiming = _timingForDistance(
+        distanceMeters: pickupDistance,
+        speedKmh: speedKmh,
+        pickupPoints: pickupPoints,
+      );
+      final isActiveRequestTarget =
+          activePickupPoint != null &&
+          selectedPickupPoint.id == activePickupPoint.id;
+      pickupEtaLabel =
+          '${selectedPickupPoint.name} - '
+          '${_etaText(pickupTiming.seconds, pickupTiming.isEstimated)}'
+          '${isActiveRequestTarget ? ' (Active Request)' : ''}';
+      pickupDistanceLabel = _distanceText(pickupDistance);
+    }
+
+    return StudentEtaResult(
+      destinationEtaLabel:
+          '$destinationName - '
+          '${_etaText(timing.seconds, timing.isEstimated)}',
+      destinationDistanceLabel:
+          '${_distanceText(destinationDistance)} to destination',
+      pickupEtaLabel: pickupEtaLabel,
+      pickupDistanceLabel: pickupDistanceLabel,
+      status: timing.usesSavedRouteTiming
+          ? StudentEtaStatus.savedTiming
+          : StudentEtaStatus.estimated,
+    );
+  }
+
+  static _EtaTiming _timingForDistance({
+    required double distanceMeters,
+    required double? speedKmh,
+    required List<PickupPointMapData> pickupPoints,
+  }) {
+    final savedMeters = pickupPoints.fold<double>(
+      0,
+      (total, point) =>
+          total +
+          ((point.distanceFromPreviousMeters != null &&
+                  point.distanceFromPreviousMeters! > 0 &&
+                  point.durationFromPreviousSeconds != null &&
+                  point.durationFromPreviousSeconds! > 0)
+              ? point.distanceFromPreviousMeters!.toDouble()
+              : 0),
+    );
+    final savedSeconds = pickupPoints.fold<double>(
+      0,
+      (total, point) =>
+          total +
+          ((point.distanceFromPreviousMeters != null &&
+                  point.distanceFromPreviousMeters! > 0 &&
+                  point.durationFromPreviousSeconds != null &&
+                  point.durationFromPreviousSeconds! > 0)
+              ? point.durationFromPreviousSeconds!.toDouble()
+              : 0),
+    );
+
+    if (savedMeters > 0 && savedSeconds > 0) {
+      return _EtaTiming(
+        seconds: distanceMeters / (savedMeters / savedSeconds),
+        usesSavedRouteTiming: true,
+        isEstimated: speedKmh == null || speedKmh < 5,
+      );
+    }
+
+    final calculationSpeedKmh = speedKmh != null && speedKmh >= 5
+        ? speedKmh
+        : 22.0;
+
+    return _EtaTiming(
+      seconds: distanceMeters / (calculationSpeedKmh / 3.6),
+      usesSavedRouteTiming: false,
+      isEstimated: speedKmh == null || speedKmh < 5,
+    );
+  }
+
+  static _RouteSnap _nearestSegment(LatLng point, List<LatLng> routePoints) {
+    var nearest = const _RouteSnap(
+      segmentIndex: 0,
+      distanceMeters: double.maxFinite,
+    );
+
+    for (var index = 0; index < routePoints.length - 1; index += 1) {
+      final distance = _distanceToSegmentMeters(
+        point,
+        routePoints[index],
+        routePoints[index + 1],
+      );
+
+      if (distance < nearest.distanceMeters) {
+        nearest = _RouteSnap(segmentIndex: index, distanceMeters: distance);
+      }
+    }
+
+    return nearest;
+  }
+
+  static int _nearestPointIndex(LatLng point, List<LatLng> routePoints) {
+    var nearestIndex = 0;
+    var nearestDistance = double.maxFinite;
+
+    for (var index = 0; index < routePoints.length; index += 1) {
+      final distance = _distanceMeters(point, routePoints[index]);
+      if (distance < nearestDistance) {
+        nearestIndex = index;
+        nearestDistance = distance;
+      }
+    }
+
+    return nearestIndex;
+  }
+
+  static double _remainingDistanceMeters(
+    LatLng busPosition,
+    int snapIndex,
+    int targetIndex,
+    List<LatLng> routePoints,
+  ) {
+    if (snapIndex == targetIndex) {
+      return 0;
+    }
+
+    var total = 0.0;
+    if (snapIndex < targetIndex) {
+      total += _distanceMeters(busPosition, routePoints[snapIndex + 1]);
+      for (var index = snapIndex + 1; index < targetIndex; index += 1) {
+        total += _distanceMeters(routePoints[index], routePoints[index + 1]);
+      }
+    } else {
+      total += _distanceMeters(busPosition, routePoints[snapIndex]);
+      for (var index = snapIndex; index > targetIndex; index -= 1) {
+        total += _distanceMeters(routePoints[index], routePoints[index - 1]);
+      }
+    }
+
+    return total;
+  }
+
+  static double _distanceToSegmentMeters(
+    LatLng point,
+    LatLng start,
+    LatLng end,
+  ) {
+    final segmentLength = _distanceMeters(start, end);
+    if (segmentLength == 0) {
+      return _distanceMeters(point, start);
+    }
+
+    final projection = _segmentProjectionFraction(
+      point,
+      start,
+      end,
+    ).clamp(0.0, 1.0);
+    final closest = _interpolate(start, end, projection);
+    return _distanceMeters(point, closest);
+  }
+
+  static double _segmentProjectionFraction(
+    LatLng point,
+    LatLng start,
+    LatLng end,
+  ) {
+    const metersPerDegreeLat = 111320.0;
+    final meanLatitude =
+        ((start.latitude + end.latitude + point.latitude) / 3) * math.pi / 180;
+    final metersPerDegreeLng = metersPerDegreeLat * math.cos(meanLatitude);
+    final sx = start.longitude * metersPerDegreeLng;
+    final sy = start.latitude * metersPerDegreeLat;
+    final ex = end.longitude * metersPerDegreeLng;
+    final ey = end.latitude * metersPerDegreeLat;
+    final px = point.longitude * metersPerDegreeLng;
+    final py = point.latitude * metersPerDegreeLat;
+    final dx = ex - sx;
+    final dy = ey - sy;
+    final lengthSquared = dx * dx + dy * dy;
+
+    if (lengthSquared == 0) {
+      return 0;
+    }
+
+    return ((px - sx) * dx + (py - sy) * dy) / lengthSquared;
+  }
+
+  static LatLng _interpolate(LatLng start, LatLng end, double fraction) {
+    return LatLng(
+      start.latitude + (end.latitude - start.latitude) * fraction,
+      start.longitude + (end.longitude - start.longitude) * fraction,
+    );
+  }
+
+  static double _distanceMeters(LatLng first, LatLng second) {
+    const earthRadiusMeters = 6371000.0;
+    final firstLat = first.latitude * math.pi / 180;
+    final secondLat = second.latitude * math.pi / 180;
+    final deltaLat = (second.latitude - first.latitude) * math.pi / 180;
+    final deltaLng = (second.longitude - first.longitude) * math.pi / 180;
+    final haversine =
+        math.sin(deltaLat / 2) * math.sin(deltaLat / 2) +
+        math.cos(firstLat) *
+            math.cos(secondLat) *
+            math.sin(deltaLng / 2) *
+            math.sin(deltaLng / 2);
+
+    return earthRadiusMeters *
+        2 *
+        math.atan2(math.sqrt(haversine), math.sqrt(1 - haversine));
+  }
+
+  static String _etaText(double seconds, bool isEstimated) {
+    final minutes = (seconds / 60).round();
+    final suffix = isEstimated ? ' (Estimated)' : '';
+
+    if (minutes < 1) {
+      return '< 1 min$suffix';
+    }
+
+    return '$minutes ${minutes == 1 ? 'min' : 'mins'}$suffix';
+  }
+
+  static String _distanceText(double meters) {
+    return '${(meters / 1000).toStringAsFixed(2)} km';
+  }
+}
+
+class _EtaTiming {
+  const _EtaTiming({
+    required this.seconds,
+    required this.usesSavedRouteTiming,
+    required this.isEstimated,
+  });
+
+  final double seconds;
+  final bool usesSavedRouteTiming;
+  final bool isEstimated;
+}
+
+class _RouteSnap {
+  const _RouteSnap({required this.segmentIndex, required this.distanceMeters});
+
+  final int segmentIndex;
+  final double distanceMeters;
+}
+
+Future<void> _fitLiveMapPoints(
+  GoogleMapController controller,
+  List<LatLng> points,
+) async {
+  if (points.length < 2) {
+    return;
+  }
+
+  await Future<void>.delayed(const Duration(milliseconds: 350));
+
+  try {
+    await controller.animateCamera(
+      CameraUpdate.newLatLngBounds(_boundsForLatLngs(points), 48),
+    );
+  } catch (_) {
+    // Keep the initial camera if the map has not finished layout yet.
+  }
+}
+
+LatLngBounds _boundsForLatLngs(List<LatLng> points) {
+  var south = points.first.latitude;
+  var north = points.first.latitude;
+  var west = points.first.longitude;
+  var east = points.first.longitude;
+
+  for (final point in points.skip(1)) {
+    south = point.latitude < south ? point.latitude : south;
+    north = point.latitude > north ? point.latitude : north;
+    west = point.longitude < west ? point.longitude : west;
+    east = point.longitude > east ? point.longitude : east;
+  }
+
+  return LatLngBounds(
+    southwest: LatLng(south, west),
+    northeast: LatLng(north, east),
+  );
+}
+
+Future<BitmapDescriptor> _createBusMarkerIcon() async {
+  const markerWidth = 42.0;
+  const markerHeight = 42.0;
+  const busBody = Rect.fromLTWH(4, 6, 34, 26);
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+
+  final shadowPaint = Paint()
+    ..color = const Color(0x3D000000)
+    ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4);
+  canvas.drawOval(const Rect.fromLTWH(8, 34, 26, 6), shadowPaint);
+
+  final outlinePaint = Paint()..color = const Color(0xFF6D3F00);
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(busBody.inflate(1.5), const Radius.circular(7)),
+    outlinePaint,
+  );
+
+  final bodyPaint = Paint()..color = const Color(0xFFFFB300);
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(busBody, const Radius.circular(6)),
+    bodyPaint,
+  );
+
+  final windshieldPaint = Paint()..color = const Color(0xFFFFF8E1);
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(
+      const Rect.fromLTWH(8, 10, 26, 9),
+      const Radius.circular(3),
+    ),
+    windshieldPaint,
+  );
+
+  final dividerPaint = Paint()
+    ..color = const Color(0xFF6D3F00)
+    ..strokeWidth = 1.2;
+  canvas.drawLine(const Offset(21, 10), const Offset(21, 19), dividerPaint);
+
+  final signPaint = Paint()..color = const Color(0xFFFFFFFF);
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(
+      const Rect.fromLTWH(11, 22, 20, 4),
+      const Radius.circular(2),
+    ),
+    signPaint,
+  );
+
+  final wheelPaint = Paint()..color = const Color(0xFF263238);
+  canvas.drawCircle(const Offset(13, 34), 4.8, wheelPaint);
+  canvas.drawCircle(const Offset(29, 34), 4.8, wheelPaint);
+
+  final hubPaint = Paint()..color = const Color(0xFFCFD8DC);
+  canvas.drawCircle(const Offset(13, 34), 1.7, hubPaint);
+  canvas.drawCircle(const Offset(29, 34), 1.7, hubPaint);
+
+  final picture = recorder.endRecording();
+  final image = await picture.toImage(
+    markerWidth.toInt(),
+    markerHeight.toInt(),
+  );
+  final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+
+  if (bytes == null) {
+    return BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueOrange);
+  }
+
+  final data = Uint8List.view(bytes.buffer);
+  return BitmapDescriptor.bytes(data);
+}
+
+Future<BitmapDescriptor> _createRouteCircleMarkerIcon({
+  required String label,
+  required Color color,
+}) async {
+  const markerSize = 34.0;
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+
+  final shadowPaint = Paint()
+    ..color = const Color(0x33000000)
+    ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2);
+  canvas.drawCircle(const Offset(17, 18), 13, shadowPaint);
+
+  final fillPaint = Paint()..color = color;
+  canvas.drawCircle(const Offset(17, 17), 13, fillPaint);
+
+  final borderPaint = Paint()
+    ..color = Colors.white
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2;
+  canvas.drawCircle(const Offset(17, 17), 13, borderPaint);
+
+  final textPainter = TextPainter(
+    text: TextSpan(
+      text: label,
+      style: const TextStyle(
+        color: Colors.white,
+        fontSize: 15,
+        fontWeight: FontWeight.w800,
+      ),
+    ),
+    textAlign: TextAlign.center,
+    textDirection: TextDirection.ltr,
+  )..layout();
+
+  textPainter.paint(
+    canvas,
+    Offset(17 - textPainter.width / 2, 17 - textPainter.height / 2),
+  );
+
+  final picture = recorder.endRecording();
+  final image = await picture.toImage(markerSize.toInt(), markerSize.toInt());
+  final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+
+  if (bytes == null) {
+    return BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueBlue);
+  }
+
+  final data = Uint8List.view(bytes.buffer);
+  return BitmapDescriptor.bytes(data);
 }
 
 bool get _canRenderGoogleMap {
@@ -1148,12 +2131,14 @@ class LiveTrackingBus {
     required this.busName,
     required this.routeName,
     required this.status,
+    required this.routeMap,
   });
 
   final int id;
   final String busName;
   final String routeName;
   final String status;
+  final RouteMapData? routeMap;
 
   factory LiveTrackingBus.fromJson(Map<String, dynamic> json) {
     final route = _asMap(json['route']);
@@ -1163,7 +2148,96 @@ class LiveTrackingBus {
       busName: _string(json['bus_name'], 'Bus'),
       routeName: _string(route['route_name'], 'Route unavailable'),
       status: _string(json['status'], 'Status unavailable'),
+      routeMap: route.isEmpty ? null : RouteMapData.fromJson(route),
     );
+  }
+}
+
+class RouteMapData {
+  const RouteMapData({
+    required this.routeStartLatitude,
+    required this.routeStartLongitude,
+    required this.routeEndLatitude,
+    required this.routeEndLongitude,
+    required this.routePolyline,
+  });
+
+  final double? routeStartLatitude;
+  final double? routeStartLongitude;
+  final double? routeEndLatitude;
+  final double? routeEndLongitude;
+  final String routePolyline;
+
+  LatLng? get routeStartLatLng {
+    final lat = routeStartLatitude;
+    final lng = routeStartLongitude;
+    if (lat == null || lng == null) {
+      return null;
+    }
+
+    return LatLng(lat, lng);
+  }
+
+  LatLng? get routeEndLatLng {
+    final lat = routeEndLatitude;
+    final lng = routeEndLongitude;
+    if (lat == null || lng == null) {
+      return null;
+    }
+
+    return LatLng(lat, lng);
+  }
+
+  List<LatLng> get polylinePoints => _decodeEncodedPolyline(routePolyline);
+
+  factory RouteMapData.fromJson(Map<String, dynamic> json) {
+    return RouteMapData(
+      routeStartLatitude: _doubleOrNull(json['start_latitude']),
+      routeStartLongitude: _doubleOrNull(json['start_longitude']),
+      routeEndLatitude: _doubleOrNull(json['end_latitude']),
+      routeEndLongitude: _doubleOrNull(json['end_longitude']),
+      routePolyline: _string(json['route_polyline']),
+    );
+  }
+}
+
+class PickupPointMapData {
+  const PickupPointMapData({
+    required this.id,
+    required this.name,
+    required this.latitude,
+    required this.longitude,
+    required this.radiusMeters,
+    this.stopOrder,
+    this.distanceFromPreviousMeters,
+    this.durationFromPreviousSeconds,
+  });
+
+  final int id;
+  final String name;
+  final double? latitude;
+  final double? longitude;
+  final double? radiusMeters;
+  final int? stopOrder;
+  final int? distanceFromPreviousMeters;
+  final int? durationFromPreviousSeconds;
+
+  LatLng? get latLng {
+    final lat = latitude;
+    final lng = longitude;
+    if (lat == null || lng == null) {
+      return null;
+    }
+
+    return LatLng(lat, lng);
+  }
+
+  String get mapDetailLabel {
+    if (radiusMeters == null) {
+      return 'Radius unavailable';
+    }
+
+    return 'Radius ${radiusMeters!.toStringAsFixed(0)} m';
   }
 }
 
@@ -1173,9 +2247,11 @@ class LiveBusSnapshot {
     required this.driverName,
     required this.busName,
     required this.routeName,
+    required this.tripDirectionValue,
     required this.tripDirection,
     required this.latitude,
     required this.longitude,
+    required this.speedKmh,
     required this.speed,
     required this.lastLocationAt,
     required this.lastSyncedAt,
@@ -1186,9 +2262,11 @@ class LiveBusSnapshot {
   final String driverName;
   final String busName;
   final String routeName;
+  final String tripDirectionValue;
   final String tripDirection;
   final String latitude;
   final String longitude;
+  final double? speedKmh;
   final String speed;
   final String lastLocationAt;
   final String lastSyncedAt;
@@ -1212,6 +2290,8 @@ class LiveBusSnapshot {
   }) {
     final latitude = json['current_latitude'];
     final longitude = json['current_longitude'];
+    final tripDirectionValue = _string(json['trip_direction'], 'outbound');
+    final speedKmh = _doubleOrNull(json['current_speed_kmh']);
     final hasLocation =
         _doubleOrNull(latitude) != null && _doubleOrNull(longitude) != null;
 
@@ -1226,9 +2306,11 @@ class LiveBusSnapshot {
         json['route_name'],
         fallbackRouteName ?? 'Route unavailable',
       ),
-      tripDirection: _directionLabel(_string(json['trip_direction'])),
+      tripDirectionValue: tripDirectionValue,
+      tripDirection: _directionLabel(tripDirectionValue),
       latitude: _coordinateLabel(latitude),
       longitude: _coordinateLabel(longitude),
+      speedKmh: speedKmh,
       speed: _speedLabel(json['current_speed_kmh']),
       lastLocationAt: _timestampLabel(json['last_location_at']),
       lastSyncedAt: _timestampLabel(json['last_synced_at']),
@@ -1365,6 +2447,63 @@ double? _doubleOrNull(Object? value) {
   }
 
   return double.tryParse(value?.toString() ?? '');
+}
+
+List<LatLng> _decodeEncodedPolyline(String encoded) {
+  if (encoded.trim().isEmpty) {
+    return const <LatLng>[];
+  }
+
+  final points = <LatLng>[];
+  var index = 0;
+  var latitude = 0;
+  var longitude = 0;
+
+  while (index < encoded.length) {
+    final latitudeResult = _decodePolylineValue(encoded, index);
+    if (latitudeResult == null) {
+      return const <LatLng>[];
+    }
+    index = latitudeResult.nextIndex;
+    latitude += latitudeResult.value;
+
+    final longitudeResult = _decodePolylineValue(encoded, index);
+    if (longitudeResult == null) {
+      return const <LatLng>[];
+    }
+    index = longitudeResult.nextIndex;
+    longitude += longitudeResult.value;
+
+    points.add(LatLng(latitude / 1E5, longitude / 1E5));
+  }
+
+  return points;
+}
+
+_PolylineDecodeResult? _decodePolylineValue(String encoded, int startIndex) {
+  var index = startIndex;
+  var result = 0;
+  var shift = 0;
+
+  while (index < encoded.length) {
+    final byte = encoded.codeUnitAt(index++) - 63;
+    result |= (byte & 0x1F) << shift;
+    shift += 5;
+
+    if (byte < 0x20) {
+      final value = (result & 1) != 0 ? ~(result >> 1) : result >> 1;
+      return _PolylineDecodeResult(value: value, nextIndex: index);
+    }
+  }
+
+  return null;
+}
+
+class _PolylineDecodeResult {
+  const _PolylineDecodeResult({required this.value, required this.nextIndex});
+
+  final int value;
+  final int nextIndex;
 }
 
 String _coordinateLabel(Object? value) {

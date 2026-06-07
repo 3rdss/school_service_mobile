@@ -867,7 +867,10 @@ class WaitingStateSummary {
   const WaitingStateSummary({
     required this.actionLabel,
     required this.busName,
+    required this.pickupPointId,
     required this.pickupPointName,
+    required this.pickupPointLatitude,
+    required this.pickupPointLongitude,
     required this.driverResponse,
     required this.driverResponseLabel,
     required this.requestedAt,
@@ -875,7 +878,10 @@ class WaitingStateSummary {
 
   final String actionLabel;
   final String busName;
+  final int? pickupPointId;
   final String pickupPointName;
+  final double? pickupPointLatitude;
+  final double? pickupPointLongitude;
   final String driverResponse;
   final String driverResponseLabel;
   final String requestedAt;
@@ -885,20 +891,25 @@ class WaitingStateSummary {
   factory WaitingStateSummary.fromJson(Map<String, dynamic> json) {
     final bus = _asMap(json['bus']);
     final pickupPoint = _asMap(json['pickup_point']);
+    final actionType = _string(json['action_type']);
 
     return WaitingStateSummary(
-      actionLabel: _string(json['action_label'], 'Active request'),
-      busName: _string(bus['bus_name'], 'No bus selected'),
-      pickupPointName: _string(
-        pickupPoint['pickup_point_name'],
-        'No pickup point selected',
-      ),
+      actionLabel: actionType == 'im_here'
+          ? 'I am at the Pick-up Point'
+          : actionType == 'wait_request'
+          ? 'Wait Request'
+          : _string(json['action_label'], '—'),
+      busName: _string(bus['bus_name'], '—'),
+      pickupPointId: _nullableInt(json['pickup_point_id']),
+      pickupPointName: _string(pickupPoint['pickup_point_name'], '—'),
+      pickupPointLatitude: _double(pickupPoint['latitude']),
+      pickupPointLongitude: _double(pickupPoint['longitude']),
       driverResponse: _string(json['driver_response']),
       driverResponseLabel: _string(
         json['driver_response_label'],
         'No response yet',
       ),
-      requestedAt: _readableDateTime(json['requested_at'], fallback: 'N/A'),
+      requestedAt: _readableDateTime(json['requested_at'], fallback: '—'),
     );
   }
 }
@@ -922,9 +933,9 @@ class ClosedCannotWaitState {
     final id = _string(json['id']);
 
     return ClosedCannotWaitState(
-      busName: _string(json['bus_name'], 'N/A'),
-      pickupPointName: _string(json['pickup_point_name'], 'N/A'),
-      driverRespondedAt: _readableDateTime(rawRespondedAt, fallback: 'N/A'),
+      busName: _string(json['bus_name'], '—'),
+      pickupPointName: _string(json['pickup_point_name'], '—'),
+      driverRespondedAt: _readableDateTime(rawRespondedAt, fallback: '—'),
       noticeKey: '$id|$timestamp|$rawRespondedAt',
     );
   }
@@ -1089,11 +1100,13 @@ class RouteDetailData {
   const RouteDetailData({
     required this.busName,
     required this.routeName,
+    required this.routeMap,
     required this.pickupPoints,
   });
 
   final String busName;
   final String routeName;
+  final RouteMapData routeMap;
   final List<PickupPointSummary> pickupPoints;
 
   factory RouteDetailData.fromJson(Map<String, dynamic> json) {
@@ -1103,6 +1116,7 @@ class RouteDetailData {
     return RouteDetailData(
       busName: _string(bus['bus_name'], 'Selected bus'),
       routeName: _string(route['route_name'], 'Selected route'),
+      routeMap: RouteMapData.fromJson(route),
       pickupPoints: _listOf(json['pickup_points'], PickupPointSummary.fromJson),
     );
   }
@@ -1116,6 +1130,9 @@ class PickupPointSummary {
     required this.latitude,
     required this.longitude,
     required this.radiusMeters,
+    required this.stopOrder,
+    required this.distanceFromPreviousMeters,
+    required this.durationFromPreviousSeconds,
   });
 
   final int id;
@@ -1124,6 +1141,9 @@ class PickupPointSummary {
   final double? latitude;
   final double? longitude;
   final int? radiusMeters;
+  final int? stopOrder;
+  final int? distanceFromPreviousMeters;
+  final int? durationFromPreviousSeconds;
 
   factory PickupPointSummary.fromJson(Map<String, dynamic> json) {
     return PickupPointSummary(
@@ -1133,6 +1153,13 @@ class PickupPointSummary {
       latitude: _double(json['latitude']),
       longitude: _double(json['longitude']),
       radiusMeters: _nullableInt(json['radius_meters']),
+      stopOrder: _nullableInt(json['stop_order']),
+      distanceFromPreviousMeters: _nullableInt(
+        json['distance_from_previous_meters'],
+      ),
+      durationFromPreviousSeconds: _nullableInt(
+        json['duration_from_previous_seconds'],
+      ),
     );
   }
 }
@@ -1250,7 +1277,7 @@ class _WaitingStateCard extends StatelessWidget {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Driver Cannot Wait',
+                      'Live Update: Cannot wait',
                       style: Theme.of(context).textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.w700,
                       ),
@@ -1264,10 +1291,8 @@ class _WaitingStateCard extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 10),
-              const Text('The driver cannot wait for the current active trip.'),
-              const SizedBox(height: 4),
               Text(
-                'Your latest request was closed by the driver.',
+                'Your latest wait request was closed automatically by the driver.',
                 style: TextStyle(color: Colors.grey.shade800),
               ),
               const SizedBox(height: 12),
@@ -1277,8 +1302,9 @@ class _WaitingStateCard extends StatelessWidget {
                 value: cannotWaitState.pickupPointName,
               ),
               _InfoRow(
-                label: 'Responded At',
-                value: cannotWaitState.driverRespondedAt,
+                label: 'Status',
+                value:
+                    'Your latest wait request was closed automatically by the driver.',
               ),
             ],
           ),
@@ -1290,7 +1316,7 @@ class _WaitingStateCard extends StatelessWidget {
       final isCannotWait = waitingState.driverResponse == 'cannot_wait';
 
       return _SectionCard(
-        title: 'Current Request',
+        title: 'Today Status',
         icon: Icons.front_hand_outlined,
         children: [
           _InfoRow(label: 'Action', value: waitingState.actionLabel),
@@ -1331,7 +1357,7 @@ class _WaitingStateCard extends StatelessWidget {
                         children: [
                           Text(
                             isCannotWait
-                                ? 'Driver Cannot Wait'
+                                ? 'Live Update: Cannot wait'
                                 : 'Driver Response',
                             style: Theme.of(context).textTheme.titleSmall
                                 ?.copyWith(fontWeight: FontWeight.w700),
@@ -1339,7 +1365,7 @@ class _WaitingStateCard extends StatelessWidget {
                           const SizedBox(height: 3),
                           Text(
                             isCannotWait
-                                ? 'Your latest request was closed by the driver.'
+                                ? 'Your latest wait request was closed automatically by the driver.'
                                 : waitingState.driverResponseLabel,
                           ),
                         ],
@@ -1371,9 +1397,10 @@ class _WaitingStateCard extends StatelessWidget {
     }
 
     return const _EmptyCard(
-      title: 'Current Request',
+      title: 'Today Status',
       icon: Icons.front_hand_outlined,
-      message: 'No active wait request or pickup-point status.',
+      message:
+          'Live Update: No recent driver response yet.\nStatus: Waiting for updates.',
     );
   }
 }
@@ -1469,8 +1496,31 @@ class _StudentActionCard extends StatelessWidget {
               apiClient: apiClient,
               barangayId: dashboard.student.barangayId,
               selectedBusId: selectedBusId!,
+              showEtaPanel: true,
               fallbackBusName: selectedBus?.busName,
               fallbackRouteName: selectedBus?.routeName ?? route?.routeName,
+              routeMap: route?.routeMap,
+              activePickupPointId: dashboard.activeWaitingState?.pickupPointId,
+              activePickupPointLatitude:
+                  dashboard.activeWaitingState?.pickupPointLatitude,
+              activePickupPointLongitude:
+                  dashboard.activeWaitingState?.pickupPointLongitude,
+              pickupPoints: [
+                for (final pickupPoint
+                    in route?.pickupPoints ?? <PickupPointSummary>[])
+                  PickupPointMapData(
+                    id: pickupPoint.id,
+                    name: pickupPoint.name,
+                    latitude: pickupPoint.latitude,
+                    longitude: pickupPoint.longitude,
+                    radiusMeters: pickupPoint.radiusMeters?.toDouble(),
+                    stopOrder: pickupPoint.stopOrder,
+                    distanceFromPreviousMeters:
+                        pickupPoint.distanceFromPreviousMeters,
+                    durationFromPreviousSeconds:
+                        pickupPoint.durationFromPreviousSeconds,
+                  ),
+              ],
             ),
             const SizedBox(height: 14),
             if (isLoadingRouteDetail)
@@ -1494,7 +1544,7 @@ class _StudentActionCard extends StatelessWidget {
               else ...[
                 _ActionButton(
                   icon: Icons.place_outlined,
-                  label: "I'm Here",
+                  label: "I'm at the Pick-up Point",
                   actionType: 'im_here',
                   isLoading: submittingActionType == 'im_here',
                   isDisabled:
@@ -1592,7 +1642,7 @@ class _ManualFallbackPicker extends StatelessWidget {
     final pickupPoints = routeDetail?.pickupPoints ?? <PickupPointSummary>[];
     final actionLabel = actionType == 'wait_request'
         ? 'Wait Request'
-        : "I'm Here";
+        : "I'm at the Pick-up Point";
 
     return DecoratedBox(
       decoration: BoxDecoration(
