@@ -10,6 +10,7 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 import '../../services/api_client.dart';
 import '../../services/auth_session.dart';
+import '../../widgets/privacy_agreement_action.dart';
 import '../notifications/mobile_notifications_screen.dart';
 import 'driver_qr_validation_screen.dart';
 
@@ -761,11 +762,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
             onPressed: _openNotificationsScreen,
             icon: const Icon(Icons.notifications_outlined),
           ),
-          IconButton(
-            tooltip: 'Logout',
-            onPressed: widget.onLogout,
-            icon: const Icon(Icons.logout),
-          ),
+          PrivacyAgreementAction(onLogout: widget.onLogout),
         ],
       ),
       body: SafeArea(

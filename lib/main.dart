@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'src/features/auth/login_screen.dart';
 import 'src/features/home/role_home_screen.dart';
 import 'src/features/notifications/mobile_notifications_screen.dart';
+import 'src/features/privacy/mobile_privacy_acceptance_screen.dart';
 import 'src/services/auth_session.dart';
 import 'src/services/mobile_fcm_service.dart';
 
@@ -45,7 +46,7 @@ class SchoolServiceApp extends StatelessWidget {
     const seedColor = Color(0xFF146236);
 
     return MaterialApp(
-      title: 'School Service',
+      title: 'School Service Monitoring',
       debugShowCheckedModeBanner: false,
       navigatorKey: appNavigatorKey,
       theme: ThemeData(
@@ -134,7 +135,9 @@ class _AuthGateState extends State<AuthGate> {
         _session = refreshed;
         _isLoading = false;
       });
-      unawaited(_mobileFcmService.activate(refreshed));
+      if (refreshed.hasAcceptedCurrentPrivacyTerms) {
+        unawaited(_mobileFcmService.activate(refreshed));
+      }
     } catch (exception) {
       debugPrint('[Startup] Session restore failed: $exception');
       await _authSession.clear();
@@ -160,7 +163,9 @@ class _AuthGateState extends State<AuthGate> {
   void _handleNotificationTap(Map<String, dynamic> data) {
     final session = _session;
     final navigator = appNavigatorKey.currentState;
-    if (session == null || navigator == null) {
+    if (session == null ||
+        !session.hasAcceptedCurrentPrivacyTerms ||
+        navigator == null) {
       return;
     }
 
@@ -179,6 +184,18 @@ class _AuthGateState extends State<AuthGate> {
 
     final session = _session;
     if (session != null) {
+      if (!session.hasAcceptedCurrentPrivacyTerms) {
+        return MobilePrivacyAcceptanceScreen(
+          session: session,
+          authSession: _authSession,
+          onAccepted: (refreshed) {
+            setState(() => _session = refreshed);
+            unawaited(_mobileFcmService.activate(refreshed));
+          },
+          onLogout: _logout,
+        );
+      }
+
       return RoleHomeScreen(session: session, onLogout: _logout);
     }
 
@@ -186,7 +203,9 @@ class _AuthGateState extends State<AuthGate> {
       authSession: _authSession,
       onLoggedIn: (session) {
         setState(() => _session = session);
-        unawaited(_mobileFcmService.activate(session));
+        if (session.hasAcceptedCurrentPrivacyTerms) {
+          unawaited(_mobileFcmService.activate(session));
+        }
       },
     );
   }

@@ -21,6 +21,15 @@ class AuthSessionData {
       (user['approval_status'] ?? 'unknown').toString();
   bool get isApproved => user['is_approved'] == true;
   bool get isActive => user['is_active'] != false;
+
+  Map<String, dynamic> get privacyTerms {
+    final value = payload['privacy_terms'];
+    return value is Map<String, dynamic> ? value : <String, dynamic>{};
+  }
+
+  bool get hasAcceptedCurrentPrivacyTerms => privacyTerms['accepted'] == true;
+  String get currentPrivacyTermsVersion =>
+      (privacyTerms['current_version'] ?? '').toString();
 }
 
 class AuthSession {
@@ -96,6 +105,20 @@ class AuthSession {
     final payload = <String, dynamic>{...response.body, 'token': token};
     await _save(token, payload);
     return AuthSessionData(token: token, payload: payload);
+  }
+
+  Future<AuthSessionData> acceptPrivacyTerms(String token) async {
+    final response = await _apiClient.post(
+      '/privacy-agreement/accept',
+      token: token,
+      body: const {'accepted': true},
+    );
+
+    if (!response.isOk) {
+      throw AuthException(response.message);
+    }
+
+    return refreshMe(token);
   }
 
   Future<void> logout(String token) async {

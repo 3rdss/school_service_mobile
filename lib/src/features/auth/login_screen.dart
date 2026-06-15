@@ -1,8 +1,10 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../config/api_config.dart';
 import '../../services/auth_session.dart';
+import '../../widgets/privacy_agreement_action.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({
@@ -233,6 +235,14 @@ class _LoginScreenState extends State<LoginScreen> {
                       icon: const Icon(Icons.family_restroom_outlined),
                       label: const Text('Create parent account'),
                     ),
+                    const SizedBox(height: 12),
+                    TextButton.icon(
+                      onPressed: _isLoading
+                          ? null
+                          : () => PrivacyAgreementAction.open(context),
+                      icon: const Icon(Icons.privacy_tip_outlined),
+                      label: const Text('Privacy Notice & User Agreement'),
+                    ),
                   ],
                 ),
               ),
@@ -250,22 +260,23 @@ class _BrandHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final logoAsset = kIsWeb
+        ? 'assets/branding/school-service-web-logo.png'
+        : 'assets/branding/school-service-app-icon.png';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        CircleAvatar(
-          radius: 28,
-          backgroundColor: theme.colorScheme.primary,
-          child: const Icon(
-            Icons.directions_bus,
-            color: Colors.white,
-            size: 30,
+        Center(
+          child: Image.asset(
+            logoAsset,
+            width: kIsWeb ? 168 : 124,
+            fit: BoxFit.contain,
           ),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 20),
         Text(
-          'School Service',
+          'School Service Monitoring',
           style: theme.textTheme.headlineMedium?.copyWith(
             fontWeight: FontWeight.w800,
           ),

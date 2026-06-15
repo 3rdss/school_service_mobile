@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 
+import '../admin/admin_dashboard_screen.dart';
 import '../driver/driver_dashboard_screen.dart';
 import '../parent/parent_dashboard_screen.dart';
+import '../super_admin/super_admin_dashboard_screen.dart';
 import '../student/student_dashboard_screen.dart';
 import '../../services/auth_session.dart';
+import '../../widgets/privacy_agreement_action.dart';
 
 class RoleHomeScreen extends StatelessWidget {
   const RoleHomeScreen({
@@ -21,6 +24,10 @@ class RoleHomeScreen extends StatelessWidget {
       return StudentDashboardScreen(session: session, onLogout: onLogout);
     }
 
+    if (session.role == 'admin') {
+      return AdminDashboardScreen(session: session, onLogout: onLogout);
+    }
+
     if (session.role == 'parent') {
       return ParentDashboardScreen(session: session, onLogout: onLogout);
     }
@@ -29,19 +36,17 @@ class RoleHomeScreen extends StatelessWidget {
       return DriverDashboardScreen(session: session, onLogout: onLogout);
     }
 
+    if (session.role == 'super_admin') {
+      return SuperAdminDashboardScreen(session: session, onLogout: onLogout);
+    }
+
     final user = session.user;
     final barangayId = user['barangay_id']?.toString() ?? 'N/A';
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('School Service'),
-        actions: [
-          IconButton(
-            tooltip: 'Logout',
-            onPressed: onLogout,
-            icon: const Icon(Icons.logout),
-          ),
-        ],
+        actions: [PrivacyAgreementAction(onLogout: onLogout)],
       ),
       body: SafeArea(
         child: ListView(

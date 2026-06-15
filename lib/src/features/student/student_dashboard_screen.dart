@@ -3,9 +3,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../../config/api_config.dart';
 import '../../services/api_client.dart';
 import '../../services/auth_session.dart';
+import '../../widgets/privacy_agreement_action.dart';
 import '../notifications/mobile_notifications_screen.dart';
 import 'student_feedback_screen.dart';
 import 'student_live_tracking_screen.dart';
@@ -474,6 +477,25 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
     );
   }
 
+  Future<void> _openRegistrationEdit(String path) async {
+    final uri = ApiConfig.webUri(path);
+    if (uri == null) {
+      _showMessage('Registration edit link is not configured.');
+      return;
+    }
+
+    try {
+      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!opened && mounted) {
+        _showMessage('Unable to open the registration edit page.');
+      }
+    } catch (_) {
+      if (mounted) {
+        _showMessage('Unable to open the registration edit page.');
+      }
+    }
+  }
+
   void _showMessage(String message) {
     if (!mounted) {
       return;
@@ -591,25 +613,22 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                   )
                 : const Icon(Icons.refresh),
           ),
-          IconButton(
-            tooltip: 'My QR',
-            onPressed: _openQrScreen,
-            icon: const Icon(Icons.qr_code_2),
-          ),
+          if (_dashboard?.canUseActions == true)
+            IconButton(
+              tooltip: 'My QR',
+              onPressed: _openQrScreen,
+              icon: const Icon(Icons.qr_code_2),
+            ),
           IconButton(
             tooltip: 'Notifications',
             onPressed: _openNotificationsScreen,
             icon: const Icon(Icons.notifications_outlined),
           ),
-          IconButton(
-            tooltip: 'Feedback',
-            onPressed: _openFeedbackScreen,
-            icon: const Icon(Icons.feedback_outlined),
-          ),
-          IconButton(
-            tooltip: 'Logout',
-            onPressed: widget.onLogout,
-            icon: const Icon(Icons.logout),
+          PrivacyAgreementAction(
+            onFeedback: _dashboard?.canUseActions == true
+                ? _openFeedbackScreen
+                : null,
+            onLogout: widget.onLogout,
           ),
         ],
       ),
@@ -651,24 +670,37 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                     padding: const EdgeInsets.all(20),
                     children: [
                       _StudentHeader(data: dashboard),
-                      if (shouldShowTopStatusCard) ...[
+                      if (!dashboard.canUseActions) ...[
                         const SizedBox(height: 16),
-                        _StatusCard(data: dashboard),
-                      ],
-                      const SizedBox(height: 16),
-                      _WaitingStateCard(
-                        data: dashboard,
-                        showCannotWaitNotice: shouldShowCannotWait,
-                        onDismissCannotWait: visibleCannotWaitState == null
-                            ? null
-                            : () => _dismissCannotWaitNotice(
-                                visibleCannotWaitState,
-                              ),
-                        isClearingWaitingState: _isClearingWaitingState,
-                        submittingActionType: _submittingActionType,
-                        onClearWaitingState: _clearWaitingState,
-                      ),
-                      if (dashboard.canUseActions) ...[
+                        _StatusCard(
+                          data: dashboard,
+                          onReviewRegistration: () => _openRegistrationEdit(
+                            dashboard.registrationEditPath,
+                          ),
+                        ),
+                      ] else ...[
+                        if (shouldShowTopStatusCard) ...[
+                          const SizedBox(height: 16),
+                          _StatusCard(
+                            data: dashboard,
+                            onReviewRegistration: () => _openRegistrationEdit(
+                              dashboard.registrationEditPath,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 16),
+                        _WaitingStateCard(
+                          data: dashboard,
+                          showCannotWaitNotice: shouldShowCannotWait,
+                          onDismissCannotWait: visibleCannotWaitState == null
+                              ? null
+                              : () => _dismissCannotWaitNotice(
+                                  visibleCannotWaitState,
+                                ),
+                          isClearingWaitingState: _isClearingWaitingState,
+                          submittingActionType: _submittingActionType,
+                          onClearWaitingState: _clearWaitingState,
+                        ),
                         const SizedBox(height: 16),
                         _StudentActionCard(
                           dashboard: dashboard,
@@ -691,17 +723,17 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                             );
                           },
                         ),
+                        const SizedBox(height: 16),
+                        _NextScheduleCard(schedule: dashboard.nextSchedule),
+                        const SizedBox(height: 16),
+                        _LatestBoardingCard(boarding: dashboard.latestBoarding),
+                        const SizedBox(height: 16),
+                        _SchedulesCard(schedules: dashboard.visibleSchedules),
+                        const SizedBox(height: 16),
+                        _AnnouncementsCard(
+                          announcements: dashboard.announcements,
+                        ),
                       ],
-                      const SizedBox(height: 16),
-                      _NextScheduleCard(schedule: dashboard.nextSchedule),
-                      const SizedBox(height: 16),
-                      _LatestBoardingCard(boarding: dashboard.latestBoarding),
-                      const SizedBox(height: 16),
-                      _SchedulesCard(schedules: dashboard.visibleSchedules),
-                      const SizedBox(height: 16),
-                      _AnnouncementsCard(
-                        announcements: dashboard.announcements,
-                      ),
                     ],
                   ),
                 ),
@@ -728,6 +760,8 @@ class StudentDashboardData {
     required this.approvalStatus,
     required this.currentStatus,
     required this.statusMessage,
+    required this.rejectionReason,
+    required this.registrationEditPath,
     required this.activeWaitingState,
     required this.latestClosedCannotWaitState,
     required this.latestBoarding,
@@ -742,6 +776,8 @@ class StudentDashboardData {
   final String approvalStatus;
   final String currentStatus;
   final String statusMessage;
+  final String rejectionReason;
+  final String registrationEditPath;
   final WaitingStateSummary? activeWaitingState;
   final ClosedCannotWaitState? latestClosedCannotWaitState;
   final BoardingSummary? latestBoarding;
@@ -759,6 +795,11 @@ class StudentDashboardData {
       approvalStatus: _string(dashboard['approval_status'], 'unknown'),
       currentStatus: _string(dashboard['current_status'], 'Unknown'),
       statusMessage: _string(dashboard['status_message']),
+      rejectionReason: _string(dashboard['rejection_reason']),
+      registrationEditPath: _string(
+        dashboard['registration_edit_path'],
+        '/student/registration/edit',
+      ),
       activeWaitingState: _optionalMap(
         json['active_waiting_state'],
         WaitingStateSummary.fromJson,
@@ -797,6 +838,8 @@ class StudentDashboardData {
       approvalStatus: status.approvalStatus,
       currentStatus: status.currentStatus,
       statusMessage: status.statusMessage,
+      rejectionReason: rejectionReason,
+      registrationEditPath: registrationEditPath,
       activeWaitingState: status.activeWaitingState,
       latestClosedCannotWaitState: status.latestClosedCannotWaitState,
       latestBoarding: latestBoarding,
@@ -1195,9 +1238,10 @@ class _StudentHeader extends StatelessWidget {
 }
 
 class _StatusCard extends StatelessWidget {
-  const _StatusCard({required this.data});
+  const _StatusCard({required this.data, required this.onReviewRegistration});
 
   final StudentDashboardData data;
+  final VoidCallback onReviewRegistration;
 
   @override
   Widget build(BuildContext context) {
@@ -1224,6 +1268,21 @@ class _StatusCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(data.statusMessage),
+                  if (data.rejectionReason.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      'Reason: ${data.rejectionReason}',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ],
+                  if (!data.canUseActions) ...[
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: onReviewRegistration,
+                      icon: const Icon(Icons.open_in_new),
+                      label: const Text('Review / Edit Registration'),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -2243,9 +2302,13 @@ String _friendlyActionError(Object exception) {
 }
 
 bool _isGenericNoRequestStatus(StudentDashboardData data) {
-  return data.currentStatus.trim().toLowerCase() == 'no active request' &&
-      data.statusMessage.trim().toLowerCase() ==
-          'student waiting-state status is available.';
+  if (data.currentStatus.trim().toLowerCase() != 'no active request') {
+    return false;
+  }
+
+  final message = data.statusMessage.trim().toLowerCase();
+  return message == 'student mobile dashboard data is available.' ||
+      message == 'student waiting-state status is available.';
 }
 
 String _readableDateTime(Object? value, {String fallback = ''}) {

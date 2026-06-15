@@ -1,9 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../../config/api_config.dart';
 import '../../services/api_client.dart';
 import '../../services/auth_session.dart';
+import '../../widgets/privacy_agreement_action.dart';
 import '../notifications/mobile_notifications_screen.dart';
 import '../student/student_live_tracking_screen.dart';
 
@@ -185,6 +188,31 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
     );
   }
 
+  Future<void> _openRegistrationEdit(String path) async {
+    final uri = ApiConfig.webUri(path);
+    if (uri == null) {
+      _showMessage('Registration edit link is not configured.');
+      return;
+    }
+
+    try {
+      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!opened && mounted) {
+        _showMessage('Unable to open the registration edit page.');
+      }
+    } catch (_) {
+      if (mounted) {
+        _showMessage('Unable to open the registration edit page.');
+      }
+    }
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -207,11 +235,7 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
             onPressed: _openNotificationsScreen,
             icon: const Icon(Icons.notifications_outlined),
           ),
-          IconButton(
-            tooltip: 'Logout',
-            onPressed: widget.onLogout,
-            icon: const Icon(Icons.logout),
-          ),
+          PrivacyAgreementAction(onLogout: widget.onLogout),
         ],
       ),
       body: SafeArea(
@@ -231,6 +255,9 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
               );
             }
 
+            final linkedChildIsApproved =
+                dashboard.linkedStudent?.isApproved == true;
+
             return Stack(
               children: [
                 RefreshIndicator(
@@ -241,31 +268,42 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
                     children: [
                       _ParentHeader(data: dashboard),
                       const SizedBox(height: 16),
-                      _ChildStatusCard(data: dashboard),
-                      const SizedBox(height: 16),
-                      _CurrentChildRequestCard(data: dashboard),
-                      if (dashboard.canShowLiveTracking) ...[
-                        const SizedBox(height: 16),
-                        _ParentLiveTrackingCard(
-                          session: widget.session,
-                          apiClient: widget.apiClient,
-                          parent: dashboard.parent,
-                          summary: dashboard.busTripSummary!,
-                          activeWaitingState: dashboard.activeWaitingState,
-                          latestBoarding: dashboard.latestBoarding,
-                          pickupPoints: dashboard.pickupPoints,
+                      _ChildStatusCard(
+                        data: dashboard,
+                        onReviewRegistration: () => _openRegistrationEdit(
+                          dashboard.dashboard.registrationEditPath,
                         ),
-                      ],
-                      const SizedBox(height: 16),
-                      _BusTripCard(summary: dashboard.busTripSummary),
-                      const SizedBox(height: 16),
-                      _LatestBoardingCard(boarding: dashboard.latestBoarding),
-                      const SizedBox(height: 16),
-                      _AnnouncementsCard(
-                        announcements: dashboard.announcements,
                       ),
-                      const SizedBox(height: 16),
-                      _LinkedChildCard(student: dashboard.linkedStudent),
+                      if (dashboard.parent.isApproved) ...[
+                        if (linkedChildIsApproved) ...[
+                          const SizedBox(height: 16),
+                          _CurrentChildRequestCard(data: dashboard),
+                          if (dashboard.canShowLiveTracking) ...[
+                            const SizedBox(height: 16),
+                            _ParentLiveTrackingCard(
+                              session: widget.session,
+                              apiClient: widget.apiClient,
+                              parent: dashboard.parent,
+                              summary: dashboard.busTripSummary!,
+                              activeWaitingState: dashboard.activeWaitingState,
+                              latestBoarding: dashboard.latestBoarding,
+                              pickupPoints: dashboard.pickupPoints,
+                            ),
+                          ],
+                          const SizedBox(height: 16),
+                          _BusTripCard(summary: dashboard.busTripSummary),
+                          const SizedBox(height: 16),
+                          _LatestBoardingCard(
+                            boarding: dashboard.latestBoarding,
+                          ),
+                        ],
+                        const SizedBox(height: 16),
+                        _AnnouncementsCard(
+                          announcements: dashboard.announcements,
+                        ),
+                        const SizedBox(height: 16),
+                        _LinkedChildCard(student: dashboard.linkedStudent),
+                      ],
                     ],
                   ),
                 ),
@@ -432,17 +470,26 @@ class ParentDashboardSummary {
     required this.canMonitor,
     required this.currentStatus,
     required this.trackingMessage,
+    required this.rejectionReason,
+    required this.registrationEditPath,
   });
 
   final bool canMonitor;
   final String currentStatus;
   final String trackingMessage;
+  final String rejectionReason;
+  final String registrationEditPath;
 
   factory ParentDashboardSummary.fromJson(Map<String, dynamic> json) {
     return ParentDashboardSummary(
       canMonitor: json['can_monitor'] == true,
       currentStatus: _string(json['current_status'], 'Unknown'),
       trackingMessage: _string(json['tracking_message']),
+      rejectionReason: _string(json['rejection_reason']),
+      registrationEditPath: _string(
+        json['registration_edit_path'],
+        '/parent/registration/edit',
+      ),
     );
   }
 
@@ -451,6 +498,8 @@ class ParentDashboardSummary {
       canMonitor: status.canMonitor,
       currentStatus: status.currentStatus,
       trackingMessage: status.statusMessage,
+      rejectionReason: rejectionReason,
+      registrationEditPath: registrationEditPath,
     );
   }
 }
@@ -732,9 +781,13 @@ class _ParentHeader extends StatelessWidget {
 }
 
 class _ChildStatusCard extends StatelessWidget {
-  const _ChildStatusCard({required this.data});
+  const _ChildStatusCard({
+    required this.data,
+    required this.onReviewRegistration,
+  });
 
   final ParentDashboardData data;
+  final VoidCallback onReviewRegistration;
 
   @override
   Widget build(BuildContext context) {
@@ -765,6 +818,21 @@ class _ChildStatusCard extends StatelessWidget {
                   if (data.dashboard.trackingMessage.isNotEmpty) ...[
                     const SizedBox(height: 4),
                     Text(data.dashboard.trackingMessage),
+                  ],
+                  if (data.dashboard.rejectionReason.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      'Reason: ${data.dashboard.rejectionReason}',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ],
+                  if (!data.parent.isApproved) ...[
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: onReviewRegistration,
+                      icon: const Icon(Icons.open_in_new),
+                      label: const Text('Review / Edit Registration'),
+                    ),
                   ],
                 ],
               ),
