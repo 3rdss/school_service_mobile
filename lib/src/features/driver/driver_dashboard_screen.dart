@@ -45,6 +45,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   String? _errorMessage;
   bool _isLoading = true;
   bool _isRefreshing = false;
+  bool _isDepartingForBarangayRoute = false;
   bool _snapshotPollInFlight = false;
   bool _locationUpdatesEnabled = false;
   bool _locationUpdateInFlight = false;
@@ -57,6 +58,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   int? _lastArrivedPickupPointId;
   int _pickupInfoWindowRequestId = 0;
   final Set<int> _actionIds = <int>{};
+  final Set<int> _departedReturnTripIds = <int>{};
   final Set<int> _shownArrivedPickupPointIds = <int>{};
   Timer? _snapshotTimer;
   Timer? _locationTimer;
@@ -299,6 +301,123 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         setState(() => _isRefreshing = false);
       }
     }
+  }
+
+  Future<void> _departForBarangayRoute() async {
+    final activeTrip = _dashboard?.activeTrip;
+    final activeTripId = activeTrip?.id;
+    if (activeTrip == null ||
+        activeTrip.tripDirectionValue != 'return' ||
+        activeTripId == null ||
+        _isDepartingForBarangayRoute ||
+        _departedReturnTripIds.contains(activeTripId)) {
+      return;
+    }
+
+    setState(() => _isDepartingForBarangayRoute = true);
+
+    try {
+      final response = await widget.apiClient.post(
+        '/driver/trips/depart-for-barangay-route',
+        token: widget.session.token,
+      );
+
+      if (!response.isOk) {
+        if (response.message ==
+            'This return trip has already been marked departed for the barangay route.') {
+          setState(() => _departedReturnTripIds.add(activeTripId));
+        }
+        throw DriverDashboardException(response.message);
+      }
+
+      setState(() => _departedReturnTripIds.add(activeTripId));
+      _showMessage('Departed for barangay route has been recorded.');
+
+      final refreshed = await _loadDashboard();
+      if (!mounted) {
+        return;
+      }
+
+      setState(() => _dashboard = refreshed);
+      _syncLocationLoopWithTrip();
+    } on DriverDashboardException catch (exception) {
+      _showMessage(exception.message);
+    } finally {
+      if (mounted) {
+        setState(() => _isDepartingForBarangayRoute = false);
+      }
+    }
+  }
+
+  Future<NonQrBoardingPreview> _previewNonQrFallbackBoarding(
+    String studentIdNumber,
+  ) async {
+    try {
+      final response = await widget.apiClient.post(
+        '/driver/boarding/preview',
+        token: widget.session.token,
+        body: {'student_id_number': studentIdNumber},
+      );
+
+      if (!response.isOk) {
+        throw DriverDashboardException(response.message);
+      }
+
+      return NonQrBoardingPreview.fromJson(response.body);
+    } on DriverDashboardException {
+      rethrow;
+    } catch (_) {
+      throw const DriverDashboardException(
+        'Unable to preview non-QR fallback boarding. Please check the API connection.',
+      );
+    }
+  }
+
+  Future<NonQrBoardingResult> _confirmNonQrFallbackBoarding(
+    String studentIdNumber,
+  ) async {
+    try {
+      final response = await widget.apiClient.post(
+        '/driver/boarding',
+        token: widget.session.token,
+        body: {'student_id_number': studentIdNumber},
+      );
+
+      if (!response.isOk) {
+        throw DriverDashboardException(response.message);
+      }
+
+      final result = NonQrBoardingResult.fromJson(response.body);
+      final refreshed = await _loadDashboard();
+
+      if (mounted) {
+        setState(() => _dashboard = refreshed);
+        _syncLocationLoopWithTrip();
+        _showMessage(response.message);
+      }
+
+      return result;
+    } on DriverDashboardException {
+      rethrow;
+    } catch (_) {
+      throw const DriverDashboardException(
+        'Unable to confirm non-QR fallback boarding. Please check the API connection.',
+      );
+    }
+  }
+
+  Future<void> _openNonQrFallbackDialog() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isDismissible: false,
+      enableDrag: false,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (context) => _NonQrFallbackBoardingDialog(
+        onPreview: _previewNonQrFallbackBoarding,
+        onConfirm: _confirmNonQrFallbackBoarding,
+      ),
+    );
   }
 
   Future<void> _correctTripDirection(String direction) async {
@@ -799,8 +918,12 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                       _TripControlCard(
                         data: dashboard,
                         isBusy: _isRefreshing,
+                        isDepartingForBarangayRoute:
+                            _isDepartingForBarangayRoute,
+                        departedReturnTripIds: _departedReturnTripIds,
                         onStartTrip: _startTrip,
                         onEndTrip: _endTrip,
+                        onDepartForBarangayRoute: _departForBarangayRoute,
                         onCorrectDirection: _correctTripDirection,
                       ),
                       const SizedBox(height: 16),
@@ -825,8 +948,15 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                       ),
                       const SizedBox(height: 16),
                       _QrValidationEntryCard(
+                        hasActiveTrip: dashboard.activeTrip != null,
                         hasAssignedBus: dashboard.assignedBus != null,
                         onOpen: _openQrValidationScreen,
+                      ),
+                      const SizedBox(height: 16),
+                      _NonQrFallbackBoardingCard(
+                        hasActiveTrip: dashboard.activeTrip != null,
+                        hasAssignedBus: dashboard.assignedBus != null,
+                        onOpen: _openNonQrFallbackDialog,
                       ),
                       const SizedBox(height: 16),
                       _WaitingSnapshotCard(
@@ -1153,6 +1283,7 @@ class DriverTripSummary {
     required this.lastLocationAt,
     required this.busName,
     required this.routeName,
+    required this.departedForBarangayRoute,
   });
 
   final int? id;
@@ -1163,6 +1294,7 @@ class DriverTripSummary {
   final String lastLocationAt;
   final String busName;
   final String routeName;
+  final bool departedForBarangayRoute;
 
   factory DriverTripSummary.fromJson(Map<String, dynamic> json) {
     return DriverTripSummary(
@@ -1174,6 +1306,10 @@ class DriverTripSummary {
       lastLocationAt: _dateLabel(json['last_location_at']),
       busName: _string(json['bus_name'], 'Assigned bus'),
       routeName: _string(json['route_name'], 'Assigned route'),
+      departedForBarangayRoute:
+          json['departed_for_barangay_route'] == true ||
+          json['has_departed_for_barangay_route'] == true ||
+          json['active_trip_departed_for_barangay'] == true,
     );
   }
 }
@@ -1422,6 +1558,79 @@ class DriverBoardingLog {
   }
 }
 
+class NonQrBoardingPreview {
+  const NonQrBoardingPreview({
+    required this.studentName,
+    required this.studentIdNumber,
+    required this.pickupPointName,
+    required this.busName,
+    required this.routeName,
+    required this.tripLabel,
+    required this.boardingStatus,
+  });
+
+  final String studentName;
+  final String studentIdNumber;
+  final String pickupPointName;
+  final String busName;
+  final String routeName;
+  final String tripLabel;
+  final String boardingStatus;
+
+  factory NonQrBoardingPreview.fromJson(Map<String, dynamic> json) {
+    final data = _asMap(json['data']);
+    final preview = _asMap(data['boarding_preview']);
+    final tripId = _nullableInt(preview['trip_id']);
+    final direction = _string(preview['trip_direction'], 'Trip');
+
+    return NonQrBoardingPreview(
+      studentName: _string(preview['student_name'], 'Student'),
+      studentIdNumber: _string(preview['student_id_number']),
+      pickupPointName: _string(preview['pickup_point_name'], 'Not linked'),
+      busName: _string(preview['bus_name'], 'Assigned bus'),
+      routeName: _string(preview['route_name'], 'N/A'),
+      tripLabel: tripId == null ? direction : 'Trip #$tripId - $direction',
+      boardingStatus: _string(
+        preview['boarding_status'],
+        'Pending confirmation',
+      ),
+    );
+  }
+}
+
+class NonQrBoardingResult {
+  const NonQrBoardingResult({
+    required this.studentName,
+    required this.studentIdNumber,
+    required this.busName,
+    required this.tripLabel,
+    required this.boardingStatus,
+    required this.boardedAt,
+  });
+
+  final String studentName;
+  final String studentIdNumber;
+  final String busName;
+  final String tripLabel;
+  final String boardingStatus;
+  final String boardedAt;
+
+  factory NonQrBoardingResult.fromJson(Map<String, dynamic> json) {
+    final data = _asMap(json['data']);
+    final log = _asMap(data['boarding_log']);
+    final tripId = _nullableInt(log['trip_id']);
+
+    return NonQrBoardingResult(
+      studentName: _string(log['student_name'], 'Student'),
+      studentIdNumber: _string(log['student_id_number']),
+      busName: _string(log['bus_name'], 'Assigned bus'),
+      tripLabel: tripId == null ? 'Current trip' : 'Trip #$tripId',
+      boardingStatus: _label(_string(log['boarding_status'], 'boarded')),
+      boardedAt: _dateLabel(log['boarded_at']),
+    );
+  }
+}
+
 class DriverScheduleSummary {
   const DriverScheduleSummary({
     required this.scheduleName,
@@ -1589,21 +1798,31 @@ class _TripControlCard extends StatelessWidget {
   const _TripControlCard({
     required this.data,
     required this.isBusy,
+    required this.isDepartingForBarangayRoute,
+    required this.departedReturnTripIds,
     required this.onStartTrip,
     required this.onEndTrip,
+    required this.onDepartForBarangayRoute,
     required this.onCorrectDirection,
   });
 
   final DriverDashboardData data;
   final bool isBusy;
+  final bool isDepartingForBarangayRoute;
+  final Set<int> departedReturnTripIds;
   final VoidCallback onStartTrip;
   final VoidCallback onEndTrip;
+  final VoidCallback onDepartForBarangayRoute;
   final ValueChanged<String> onCorrectDirection;
 
   @override
   Widget build(BuildContext context) {
     final activeTrip = data.activeTrip;
     final canOperate = data.dashboard.canOperate;
+    final activeTripId = activeTrip?.id;
+    final hasDepartedForBarangayRoute =
+        activeTrip?.departedForBarangayRoute == true ||
+        (activeTripId != null && departedReturnTripIds.contains(activeTripId));
 
     return _SectionCard(
       title: 'Trip Controls',
@@ -1627,6 +1846,41 @@ class _TripControlCard extends StatelessWidget {
           ] else if (data.directionCorrection.message.isNotEmpty) ...[
             const SizedBox(height: 8),
             _WarningNotice(message: data.directionCorrection.message),
+          ],
+          if (activeTrip.tripDirectionValue == 'return') ...[
+            const SizedBox(height: 8),
+            if (hasDepartedForBarangayRoute)
+              const _SuccessNotice(
+                message:
+                    'Departed for barangay route has already been recorded for this return trip.',
+              )
+            else ...[
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: isBusy || isDepartingForBarangayRoute
+                      ? null
+                      : onDepartForBarangayRoute,
+                  icon: isDepartingForBarangayRoute
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.route_outlined),
+                  label: Text(
+                    isDepartingForBarangayRoute
+                        ? 'Recording...'
+                        : 'Depart for Barangay Route',
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Use this when the bus actually leaves school for the barangay route.',
+                style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
+              ),
+            ],
           ],
           const SizedBox(height: 8),
           SizedBox(
@@ -1744,8 +1998,8 @@ class _DirectionCorrectionControlState
           const SizedBox(height: 6),
           Text(
             _direction == 'outbound'
-                ? 'Barangay Hall to School'
-                : 'School to Barangay Hall',
+                ? 'The bus is on the way to school.'
+                : 'Boarding at school. Use Depart for Barangay Route when the bus leaves school.',
             style: TextStyle(color: Colors.grey.shade700),
           ),
           const SizedBox(height: 10),
@@ -1786,6 +2040,36 @@ class _WarningNotice extends StatelessWidget {
             Icons.warning_amber_outlined,
             size: 20,
             color: Colors.orange.shade800,
+          ),
+          const SizedBox(width: 8),
+          Expanded(child: Text(message)),
+        ],
+      ),
+    );
+  }
+}
+
+class _SuccessNotice extends StatelessWidget {
+  const _SuccessNotice({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.green.shade50,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.green.shade100),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            Icons.check_circle_outline,
+            size: 20,
+            color: Colors.green.shade800,
           ),
           const SizedBox(width: 8),
           Expanded(child: Text(message)),
@@ -3160,15 +3444,24 @@ Future<BitmapDescriptor> _createRouteCircleMarkerIcon({
 
 class _QrValidationEntryCard extends StatelessWidget {
   const _QrValidationEntryCard({
+    required this.hasActiveTrip,
     required this.hasAssignedBus,
     required this.onOpen,
   });
 
+  final bool hasActiveTrip;
   final bool hasAssignedBus;
   final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context) {
+    final canValidateQr = hasActiveTrip && hasAssignedBus;
+    final helperText = canValidateQr
+        ? 'Validate a student QR token for boarding.'
+        : !hasActiveTrip
+        ? 'Start an active trip before validating QR tokens.'
+        : 'Assign a bus first before validating QR tokens.';
+
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -3191,9 +3484,7 @@ class _QrValidationEntryCard extends StatelessWidget {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        hasAssignedBus
-                            ? 'Validate a student QR token for boarding.'
-                            : 'Assign a bus first before validating QR tokens.',
+                        helperText,
                         style: TextStyle(color: Colors.grey.shade700),
                       ),
                     ],
@@ -3205,13 +3496,563 @@ class _QrValidationEntryCard extends StatelessWidget {
             SizedBox(
               width: double.infinity,
               child: FilledButton.tonalIcon(
-                onPressed: hasAssignedBus ? onOpen : null,
+                onPressed: canValidateQr ? onOpen : null,
                 icon: const Icon(Icons.verified_outlined),
                 label: const Text('Open QR Validation'),
               ),
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _NonQrFallbackBoardingCard extends StatelessWidget {
+  const _NonQrFallbackBoardingCard({
+    required this.hasActiveTrip,
+    required this.hasAssignedBus,
+    required this.onOpen,
+  });
+
+  final bool hasActiveTrip;
+  final bool hasAssignedBus;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final canUseFallback = hasActiveTrip && hasAssignedBus;
+    final helperText = canUseFallback
+        ? 'Use only when the student QR cannot be scanned.'
+        : !hasActiveTrip
+        ? 'Start an active trip before using non-QR fallback boarding.'
+        : 'Assign a bus first before using non-QR fallback boarding.';
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(Icons.badge_outlined, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Non-QR Fallback Boarding',
+                              style: Theme.of(context).textTheme.titleMedium
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          Chip(
+                            label: const Text('Exception only'),
+                            visualDensity: VisualDensity.compact,
+                            backgroundColor: Colors.amber.shade100,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        helperText,
+                        style: TextStyle(color: Colors.grey.shade700),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.tonalIcon(
+                onPressed: canUseFallback ? onOpen : null,
+                icon: const Icon(Icons.fact_check_outlined),
+                label: const Text('Review Student ID'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _NonQrFallbackBoardingDialog extends StatefulWidget {
+  const _NonQrFallbackBoardingDialog({
+    required this.onPreview,
+    required this.onConfirm,
+  });
+
+  final Future<NonQrBoardingPreview> Function(String studentIdNumber) onPreview;
+  final Future<NonQrBoardingResult> Function(String studentIdNumber) onConfirm;
+
+  @override
+  State<_NonQrFallbackBoardingDialog> createState() =>
+      _NonQrFallbackBoardingDialogState();
+}
+
+class _NonQrFallbackBoardingDialogState
+    extends State<_NonQrFallbackBoardingDialog> {
+  final TextEditingController _studentIdController = TextEditingController();
+  NonQrBoardingPreview? _preview;
+  NonQrBoardingResult? _result;
+  String? _errorMessage;
+  bool _isPreviewing = false;
+  bool _isConfirming = false;
+
+  @override
+  void dispose() {
+    _studentIdController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _previewStudent() async {
+    final studentIdNumber = _studentIdController.text.trim();
+
+    if (!RegExp(r'^\d{9}$').hasMatch(studentIdNumber)) {
+      setState(() {
+        _errorMessage = 'Student ID number must be exactly 9 digits.';
+      });
+      return;
+    }
+
+    setState(() {
+      _isPreviewing = true;
+      _errorMessage = null;
+      _preview = null;
+      _result = null;
+    });
+
+    try {
+      final preview = await widget.onPreview(studentIdNumber);
+      if (!mounted) {
+        return;
+      }
+
+      setState(() => _preview = preview);
+    } on DriverDashboardException catch (exception) {
+      if (mounted) {
+        setState(() => _errorMessage = exception.message);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isPreviewing = false);
+      }
+    }
+  }
+
+  Future<void> _confirmBoarding() async {
+    final studentIdNumber = _studentIdController.text.trim();
+
+    if (_preview == null || _isConfirming) {
+      return;
+    }
+
+    setState(() {
+      _isConfirming = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final result = await widget.onConfirm(studentIdNumber);
+      if (!mounted) {
+        return;
+      }
+
+      setState(() {
+        _result = result;
+        _preview = null;
+      });
+    } on DriverDashboardException catch (exception) {
+      if (mounted) {
+        setState(() => _errorMessage = exception.message);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isConfirming = false);
+      }
+    }
+  }
+
+  void _boardNext() {
+    setState(() {
+      _studentIdController.clear();
+      _preview = null;
+      _result = null;
+      _errorMessage = null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final preview = _preview;
+    final result = _result;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, 16, 16, bottomInset + 16),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 44,
+              height: 4,
+              decoration: BoxDecoration(
+                color: Colors.grey.shade300,
+                borderRadius: BorderRadius.circular(999),
+              ),
+            ),
+            const SizedBox(height: 14),
+            result == null
+                ? _NonQrReviewCard(
+                    studentIdController: _studentIdController,
+                    preview: preview,
+                    errorMessage: _errorMessage,
+                    isPreviewing: _isPreviewing,
+                    isConfirming: _isConfirming,
+                    onCancel: () => Navigator.of(context).pop(),
+                    onPreview: _previewStudent,
+                    onConfirm: _confirmBoarding,
+                  )
+                : _NonQrSuccessCard(
+                    result: result,
+                    onBoardNext: _boardNext,
+                    onClose: () => Navigator.of(context).pop(),
+                  ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _NonQrReviewCard extends StatelessWidget {
+  const _NonQrReviewCard({
+    required this.studentIdController,
+    required this.preview,
+    required this.errorMessage,
+    required this.isPreviewing,
+    required this.isConfirming,
+    required this.onCancel,
+    required this.onPreview,
+    required this.onConfirm,
+  });
+
+  final TextEditingController studentIdController;
+  final NonQrBoardingPreview? preview;
+  final String? errorMessage;
+  final bool isPreviewing;
+  final bool isConfirming;
+  final VoidCallback onCancel;
+  final VoidCallback onPreview;
+  final VoidCallback onConfirm;
+
+  @override
+  Widget build(BuildContext context) {
+    final currentPreview = preview;
+    final isBusy = isPreviewing || isConfirming;
+
+    return Card(
+      color: Colors.green.shade50,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Non-QR Fallback',
+              style: TextStyle(
+                color: Colors.amber.shade800,
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                Icon(Icons.badge_outlined, color: Colors.green.shade800),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Confirm student identity',
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: studentIdController,
+              enabled: currentPreview == null && !isBusy,
+              keyboardType: TextInputType.number,
+              maxLength: 9,
+              decoration: const InputDecoration(
+                labelText: 'Student ID Number',
+                helperText: 'Use only when the student QR cannot be scanned.',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            if (currentPreview != null) ...[
+              const SizedBox(height: 8),
+              _NonQrReviewDetails(preview: currentPreview),
+            ],
+            if (errorMessage != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                errorMessage!,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.error,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+            const SizedBox(height: 14),
+            if (currentPreview != null)
+              _NonQrActionButtons(
+                primaryLabel: isConfirming
+                    ? 'Confirming...'
+                    : 'Confirm Boarding',
+                primaryIcon: Icons.check_circle_outline,
+                isBusy: isConfirming,
+                onPrimary: isBusy ? null : onConfirm,
+                onCancel: isBusy ? null : onCancel,
+              )
+            else
+              _NonQrActionButtons(
+                primaryLabel: isPreviewing ? 'Reviewing...' : 'Review',
+                primaryIcon: Icons.fact_check_outlined,
+                isBusy: isPreviewing,
+                onPrimary: isBusy ? null : onPreview,
+                onCancel: isBusy ? null : onCancel,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _NonQrReviewDetails extends StatelessWidget {
+  const _NonQrReviewDetails({required this.preview});
+
+  final NonQrBoardingPreview preview;
+
+  @override
+  Widget build(BuildContext context) {
+    return _NonQrDetailPanel(
+      children: [
+        _NonQrInfoRow(label: 'Student', value: preview.studentName),
+        _NonQrInfoRow(label: 'Student ID', value: preview.studentIdNumber),
+        _NonQrInfoRow(label: 'Status', value: preview.boardingStatus),
+        _NonQrInfoRow(label: 'Pickup', value: preview.pickupPointName),
+        _NonQrInfoRow(label: 'Bus', value: preview.busName),
+        _NonQrInfoRow(label: 'Route', value: preview.routeName),
+        _NonQrInfoRow(label: 'Trip', value: preview.tripLabel),
+      ],
+    );
+  }
+}
+
+class _NonQrSuccessCard extends StatelessWidget {
+  const _NonQrSuccessCard({
+    required this.result,
+    required this.onBoardNext,
+    required this.onClose,
+  });
+
+  final NonQrBoardingResult result;
+  final VoidCallback onBoardNext;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      color: Colors.green.shade50,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.check_circle_outline, color: Colors.green.shade800),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Boarding Confirmed',
+                        style: TextStyle(
+                          color: Colors.green.shade800,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      Text(
+                        'Non-QR fallback recorded',
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w800),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            _NonQrDetailPanel(
+              children: [
+                _NonQrInfoRow(label: 'Student', value: result.studentName),
+                _NonQrInfoRow(
+                  label: 'Student ID',
+                  value: result.studentIdNumber,
+                ),
+                _NonQrInfoRow(label: 'Status', value: result.boardingStatus),
+                _NonQrInfoRow(label: 'Bus', value: result.busName),
+                _NonQrInfoRow(label: 'Trip', value: result.tripLabel),
+                _NonQrInfoRow(label: 'Boarded At', value: result.boardedAt),
+              ],
+            ),
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: onBoardNext,
+                icon: const Icon(Icons.badge_outlined),
+                label: const Text('Board Next'),
+              ),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton(
+                onPressed: onClose,
+                child: const Text('Close'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _NonQrActionButtons extends StatelessWidget {
+  const _NonQrActionButtons({
+    required this.primaryLabel,
+    required this.primaryIcon,
+    required this.isBusy,
+    required this.onPrimary,
+    required this.onCancel,
+  });
+
+  final String primaryLabel;
+  final IconData primaryIcon;
+  final bool isBusy;
+  final VoidCallback? onPrimary;
+  final VoidCallback? onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final primaryButton = FilledButton.icon(
+      onPressed: onPrimary,
+      icon: isBusy
+          ? const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : Icon(primaryIcon),
+      label: Text(primaryLabel),
+    );
+    final cancelButton = OutlinedButton(
+      onPressed: onCancel,
+      child: const Text('Cancel'),
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 320) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [primaryButton, const SizedBox(height: 10), cancelButton],
+          );
+        }
+
+        return Row(
+          children: [
+            Expanded(child: cancelButton),
+            const SizedBox(width: 12),
+            Expanded(child: primaryButton),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _NonQrDetailPanel extends StatelessWidget {
+  const _NonQrDetailPanel({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.grey.shade300),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: children,
+      ),
+    );
+  }
+}
+
+class _NonQrInfoRow extends StatelessWidget {
+  const _NonQrInfoRow({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final displayValue = value.isEmpty ? 'N/A' : value;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 104,
+            child: Text(
+              label,
+              style: TextStyle(
+                color: Colors.grey.shade700,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(child: Text(displayValue)),
+        ],
       ),
     );
   }

@@ -35,6 +35,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   RouteDetailData? _routeDetail;
   String? _errorMessage;
   String? _routeDetailError;
+  String? _waitingActionNotice;
   String? _manualFallbackActionType;
   int? _selectedBusId;
   int? _manualPickupPointId;
@@ -304,6 +305,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
         setState(() {
           _manualFallbackActionType = null;
           _manualPickupPointId = null;
+          _waitingActionNotice = null;
         });
         await _applyWaitingStatus();
         _showMessage(_successMessage(response.body, actionType));
@@ -325,6 +327,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
         return;
       }
 
+      _handleWaitingActionFailure(response.message);
       throw StudentDashboardException(response.message);
     } on StudentDashboardException catch (exception) {
       _showMessage(exception.message);
@@ -372,12 +375,14 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
       );
 
       if (!response.isOk) {
+        _handleWaitingActionFailure(response.message);
         throw StudentDashboardException(response.message);
       }
 
       setState(() {
         _manualFallbackActionType = null;
         _manualPickupPointId = null;
+        _waitingActionNotice = null;
       });
       await _applyWaitingStatus();
       _showMessage(_successMessage(response.body, actionType));
@@ -418,6 +423,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
       setState(() {
         _manualFallbackActionType = null;
         _manualPickupPointId = null;
+        _waitingActionNotice = null;
       });
       await _applyWaitingStatus();
       _showMessage(response.message);
@@ -444,13 +450,29 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
         _routeDetailError = null;
         _manualFallbackActionType = null;
         _manualPickupPointId = null;
+        _waitingActionNotice = null;
         _isLoadingRouteDetail = false;
       });
       return;
     }
 
-    setState(() => _selectedBusId = busId);
+    setState(() {
+      _selectedBusId = busId;
+      _waitingActionNotice = null;
+    });
     _loadRouteDetailForSelectedBus();
+  }
+
+  void _handleWaitingActionFailure(String message) {
+    if (message != _activeTripRequiredMessage || !mounted) {
+      return;
+    }
+
+    setState(() {
+      _manualFallbackActionType = null;
+      _manualPickupPointId = null;
+      _waitingActionNotice = message;
+    });
   }
 
   void _openQrScreen() {
@@ -565,6 +587,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
 
       setState(() {
         _dashboard = dashboard;
+        _waitingActionNotice = null;
         if (!dashboard.availableBuses.any((bus) => bus.id == _selectedBusId)) {
           _selectedBusId = null;
           _routeDetail = null;
@@ -708,6 +731,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                           apiClient: widget.apiClient,
                           routeDetail: _routeDetail,
                           selectedBusId: _selectedBusId,
+                          waitingActionNotice: _waitingActionNotice,
                           manualFallbackActionType: _manualFallbackActionType,
                           manualPickupPointId: _manualPickupPointId,
                           isLoadingRouteDetail: _isLoadingRouteDetail,
@@ -1471,6 +1495,7 @@ class _StudentActionCard extends StatelessWidget {
     required this.apiClient,
     required this.routeDetail,
     required this.selectedBusId,
+    required this.waitingActionNotice,
     required this.manualFallbackActionType,
     required this.manualPickupPointId,
     required this.isLoadingRouteDetail,
@@ -1488,6 +1513,7 @@ class _StudentActionCard extends StatelessWidget {
   final ApiClient apiClient;
   final RouteDetailData? routeDetail;
   final int? selectedBusId;
+  final String? waitingActionNotice;
   final String? manualFallbackActionType;
   final int? manualPickupPointId;
   final bool isLoadingRouteDetail;
@@ -1509,6 +1535,7 @@ class _StudentActionCard extends StatelessWidget {
         break;
       }
     }
+    final actionBlockedByTrip = waitingActionNotice != null;
 
     return _SectionCard(
       title: "Today's Ride",
@@ -1601,13 +1628,19 @@ class _StudentActionCard extends StatelessWidget {
                   style: TextStyle(color: Colors.orange.shade800),
                 )
               else ...[
+                if (waitingActionNotice != null) ...[
+                  _StudentWarningNotice(message: waitingActionNotice!),
+                  const SizedBox(height: 12),
+                ],
                 _ActionButton(
                   icon: Icons.place_outlined,
                   label: "I'm at the Pick-up Point",
                   actionType: 'im_here',
                   isLoading: submittingActionType == 'im_here',
                   isDisabled:
-                      submittingActionType != null || isClearingWaitingState,
+                      actionBlockedByTrip ||
+                      submittingActionType != null ||
+                      isClearingWaitingState,
                   onPressed: onSubmitAction,
                 ),
                 const SizedBox(height: 10),
@@ -1617,10 +1650,13 @@ class _StudentActionCard extends StatelessWidget {
                   actionType: 'wait_request',
                   isLoading: submittingActionType == 'wait_request',
                   isDisabled:
-                      submittingActionType != null || isClearingWaitingState,
+                      actionBlockedByTrip ||
+                      submittingActionType != null ||
+                      isClearingWaitingState,
                   onPressed: onSubmitAction,
                 ),
-                if (manualFallbackActionType != null) ...[
+                if (!actionBlockedByTrip &&
+                    manualFallbackActionType != null) ...[
                   const SizedBox(height: 14),
                   _ManualFallbackPicker(
                     actionType: manualFallbackActionType!,
@@ -1756,6 +1792,34 @@ class _ManualFallbackPicker extends StatelessWidget {
                 ),
               ),
             ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StudentWarningNotice extends StatelessWidget {
+  const _StudentWarningNotice({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: Colors.orange.shade50,
+        border: Border.all(color: Colors.orange.shade100),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(Icons.info_outline, size: 20, color: Colors.orange.shade900),
+            const SizedBox(width: 8),
+            Expanded(child: Text(message)),
           ],
         ),
       ),
@@ -2310,6 +2374,9 @@ bool _isGenericNoRequestStatus(StudentDashboardData data) {
   return message == 'student mobile dashboard data is available.' ||
       message == 'student waiting-state status is available.';
 }
+
+const _activeTripRequiredMessage =
+    'Wait Request and I\'m Here are available only while this bus has an active trip.';
 
 String _readableDateTime(Object? value, {String fallback = ''}) {
   final text = value?.toString().trim() ?? '';

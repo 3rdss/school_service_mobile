@@ -1,4 +1,4 @@
-package com.example.school_service_mobile
+package ph.schoolservicemonitoring.app
 
 import io.flutter.embedding.android.FlutterActivity
 

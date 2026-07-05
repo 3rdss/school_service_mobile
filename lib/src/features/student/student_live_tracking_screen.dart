@@ -1420,7 +1420,10 @@ class StudentEtaCalculator {
     String pickupDistanceLabel = '-';
 
     if (selectedPickupPoint != null && selectedLatLng != null) {
-      final targetIndex = _nearestPointIndex(selectedLatLng, routePoints);
+      final targetIndex = _nearestPointIndexWithEndpointSnap(
+        selectedLatLng,
+        routePoints,
+      );
       final pickupDistance = _remainingDistanceMeters(
         busPosition,
         busSnap.segmentIndex,
@@ -1524,7 +1527,24 @@ class StudentEtaCalculator {
     return nearest;
   }
 
-  static int _nearestPointIndex(LatLng point, List<LatLng> routePoints) {
+  static int _nearestPointIndexWithEndpointSnap(
+    LatLng point,
+    List<LatLng> routePoints, {
+    double endpointSnapMeters = 120,
+  }) {
+    if (routePoints.length > 1) {
+      final startDistance = _distanceMeters(point, routePoints.first);
+      final endDistance = _distanceMeters(point, routePoints.last);
+
+      if (startDistance <= endpointSnapMeters) {
+        return 0;
+      }
+
+      if (endDistance <= endpointSnapMeters) {
+        return routePoints.length - 1;
+      }
+    }
+
     var nearestIndex = 0;
     var nearestDistance = double.maxFinite;
 
