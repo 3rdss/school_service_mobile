@@ -39,7 +39,9 @@ void main() {
 }
 
 class SchoolServiceApp extends StatelessWidget {
-  const SchoolServiceApp({super.key});
+  const SchoolServiceApp({super.key, this.authSession});
+
+  final AuthSession? authSession;
 
   @override
   Widget build(BuildContext context) {
@@ -66,20 +68,22 @@ class SchoolServiceApp extends StatelessWidget {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
         ),
       ),
-      home: const AuthGate(),
+      home: AuthGate(authSession: authSession),
     );
   }
 }
 
 class AuthGate extends StatefulWidget {
-  const AuthGate({super.key});
+  const AuthGate({super.key, this.authSession});
+
+  final AuthSession? authSession;
 
   @override
   State<AuthGate> createState() => _AuthGateState();
 }
 
 class _AuthGateState extends State<AuthGate> {
-  final _authSession = AuthSession();
+  late final AuthSession _authSession;
   late final MobileFcmService _mobileFcmService;
   AuthSessionData? _session;
   bool _isLoading = true;
@@ -87,6 +91,7 @@ class _AuthGateState extends State<AuthGate> {
   @override
   void initState() {
     super.initState();
+    _authSession = widget.authSession ?? AuthSession();
     _mobileFcmService = MobileFcmService(
       onNotificationTap: _handleNotificationTap,
     );

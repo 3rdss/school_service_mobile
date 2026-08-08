@@ -86,29 +86,43 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _openRegistration(String path) async {
+    await _openWebPage(
+      path: path,
+      configurationMessage:
+          'Registration link is not configured. Set MOBILE_WEB_BASE_URL or use a MOBILE_API_BASE_URL ending in /api/mobile.',
+      failureMessage: 'Unable to open the registration page. Please try again.',
+    );
+  }
+
+  Future<void> _openForgotPassword() async {
+    await _openWebPage(
+      path: '/forgot-password',
+      configurationMessage:
+          'Forgot password link is not configured. Set MOBILE_WEB_BASE_URL or use a MOBILE_API_BASE_URL ending in /api/mobile.',
+      failureMessage:
+          'Unable to open the forgot password page. Please try again.',
+    );
+  }
+
+  Future<void> _openWebPage({
+    required String path,
+    required String configurationMessage,
+    required String failureMessage,
+  }) async {
     final uri = ApiConfig.webUri(path);
     if (uri == null) {
-      setState(() {
-        _errorMessage =
-            'Registration link is not configured. Set MOBILE_WEB_BASE_URL or use a MOBILE_API_BASE_URL ending in /api/mobile.';
-      });
+      setState(() => _errorMessage = configurationMessage);
       return;
     }
 
     try {
       final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
       if (!opened && mounted) {
-        setState(() {
-          _errorMessage =
-              'Unable to open the registration page. Please try again.';
-        });
+        setState(() => _errorMessage = failureMessage);
       }
     } catch (_) {
       if (mounted) {
-        setState(() {
-          _errorMessage =
-              'Unable to open the registration page. Please try again.';
-        });
+        setState(() => _errorMessage = failureMessage);
       }
     }
   }
@@ -178,8 +192,15 @@ class _LoginScreenState extends State<LoginScreen> {
                         return null;
                       },
                     ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: _isLoading ? null : _openForgotPassword,
+                        child: const Text('Forgot password?'),
+                      ),
+                    ),
                     if (_errorMessage != null) ...[
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 8),
                       DecoratedBox(
                         decoration: BoxDecoration(
                           color: Colors.red.shade50,

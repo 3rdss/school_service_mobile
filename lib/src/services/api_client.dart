@@ -54,11 +54,11 @@ class ApiClient {
     Map<String, dynamic>? body,
     String? token,
   }) async {
-    final uri = Uri.parse('${ApiConfig.mobileBaseUrl}$path');
+    final baseUrl = ApiConfig.mobileBaseUrl;
+    final uri = Uri.parse('$baseUrl$path');
     final headers = <String, String>{
       'Accept': 'application/json',
       'Content-Type': 'application/json',
-      'ngrok-skip-browser-warning': 'true',
       if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
     };
 
@@ -89,21 +89,41 @@ class ApiClient {
 
     return ApiResponse(
       statusCode: response.statusCode,
-      body: _decodeBody(response.body),
+      body: _decodeBody(response, uri),
     );
   }
 
-  Map<String, dynamic> _decodeBody(String body) {
-    if (body.isEmpty) {
+  Map<String, dynamic> _decodeBody(http.Response response, Uri requestUri) {
+    if (response.body.isEmpty) {
       return <String, dynamic>{};
     }
 
-    final decoded = jsonDecode(body);
-    if (decoded is Map<String, dynamic>) {
-      return decoded;
+    final contentType = response.headers['content-type'] ?? 'unknown';
+    final normalizedContentType = contentType.toLowerCase();
+    final isJsonResponse = normalizedContentType.contains('application/json') ||
+        normalizedContentType.contains('+json');
+    final looksLikeHtml = response.body.trimLeft().startsWith('<!DOCTYPE') ||
+        response.body.trimLeft().startsWith('<html') ||
+        response.body.trimLeft().startsWith('<body');
+
+    if (!isJsonResponse || looksLikeHtml) {
+      throw ApiClientException(
+        'API request failed with status ${response.statusCode} for $requestUri (content-type: $contentType). Expected JSON but received a non-JSON response.',
+      );
     }
 
-    return <String, dynamic>{'data': decoded};
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) {
+        return decoded;
+      }
+
+      return <String, dynamic>{'data': decoded};
+    } on FormatException {
+      throw ApiClientException(
+        'API request failed with status ${response.statusCode} for $requestUri (content-type: $contentType). Expected JSON but received an unexpected response format.',
+      );
+    }
   }
 }
 

@@ -1,8 +1,7 @@
-import 'dart:convert';
-
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_client.dart';
+import 'credential_storage.dart';
 
 class AuthSessionData {
   const AuthSessionData({required this.token, required this.payload});
@@ -33,33 +32,37 @@ class AuthSessionData {
 }
 
 class AuthSession {
-  AuthSession({ApiClient apiClient = const ApiClient()})
-    : _apiClient = apiClient;
+  AuthSession({
+    ApiClient apiClient = const ApiClient(),
+    CredentialStorage credentialStorage = const SecureCredentialStorage(),
+  }) : _apiClient = apiClient,
+       _credentialStorage = credentialStorage;
 
-  static const _tokenKey = 'mobile_auth_token';
-  static const _payloadKey = 'mobile_auth_payload';
+  static const _legacyTokenKey = 'mobile_auth_token';
+  static const _legacyPayloadKey = 'mobile_auth_payload';
 
   final ApiClient _apiClient;
+  final CredentialStorage _credentialStorage;
 
   Future<AuthSessionData?> load() async {
+    var token = await _credentialStorage.readToken();
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString(_tokenKey);
-    final payloadJson = prefs.getString(_payloadKey);
+    final legacyToken = prefs.getString(_legacyTokenKey);
 
-    if (token == null || token.isEmpty || payloadJson == null) {
+    if ((token == null || token.isEmpty) &&
+        legacyToken != null &&
+        legacyToken.isNotEmpty) {
+      await _credentialStorage.writeToken(legacyToken);
+      token = legacyToken;
+    }
+
+    await _clearLegacyPreferences(prefs);
+
+    if (token == null || token.isEmpty) {
       return null;
     }
 
-    try {
-      final decoded = jsonDecode(payloadJson);
-      if (decoded is Map<String, dynamic>) {
-        return AuthSessionData(token: token, payload: decoded);
-      }
-    } catch (_) {
-      await clear();
-    }
-
-    return null;
+    return AuthSessionData(token: token, payload: const <String, dynamic>{});
   }
 
   Future<AuthSessionData> login({
@@ -90,7 +93,7 @@ class AuthSession {
       );
     }
 
-    await _save(token, response.body);
+    await _save(token);
     return AuthSessionData(token: token, payload: response.body);
   }
 
@@ -103,7 +106,7 @@ class AuthSession {
     }
 
     final payload = <String, dynamic>{...response.body, 'token': token};
-    await _save(token, payload);
+    await _save(token);
     return AuthSessionData(token: token, payload: payload);
   }
 
@@ -130,15 +133,20 @@ class AuthSession {
   }
 
   Future<void> clear() async {
+    await _credentialStorage.deleteToken();
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_tokenKey);
-    await prefs.remove(_payloadKey);
+    await _clearLegacyPreferences(prefs);
   }
 
-  Future<void> _save(String token, Map<String, dynamic> payload) async {
+  Future<void> _save(String token) async {
+    await _credentialStorage.writeToken(token);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_tokenKey, token);
-    await prefs.setString(_payloadKey, jsonEncode(payload));
+    await _clearLegacyPreferences(prefs);
+  }
+
+  Future<void> _clearLegacyPreferences(SharedPreferences prefs) async {
+    await prefs.remove(_legacyTokenKey);
+    await prefs.remove(_legacyPayloadKey);
   }
 }
 

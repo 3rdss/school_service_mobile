@@ -254,10 +254,10 @@ class MobileFcmService {
 
 class MobileFcmLocalNotifications {
   static const AndroidNotificationChannel _channel = AndroidNotificationChannel(
-    'school_service_mobile_alerts',
+    'school_service_mobile_alerts_v2',
     'School Service Alerts',
     description: 'Live school service alerts and status updates.',
-    importance: Importance.high,
+    importance: Importance.max,
   );
 
   static final FlutterLocalNotificationsPlugin _plugin =
@@ -370,9 +370,9 @@ class MobileFcmLocalNotifications {
         _channel.id,
         _channel.name,
         channelDescription: _channel.description,
-        importance: Importance.high,
-        priority: Priority.high,
-        icon: '@mipmap/ic_launcher',
+        importance: Importance.max,
+        priority: Priority.max,
+        icon: '@drawable/ic_notification',
       ),
       iOS: const DarwinNotificationDetails(
         presentAlert: true,

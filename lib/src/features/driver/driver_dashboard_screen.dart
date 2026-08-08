@@ -61,7 +61,8 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   final Set<int> _departedReturnTripIds = <int>{};
   final Set<int> _shownArrivedPickupPointIds = <int>{};
   Timer? _snapshotTimer;
-  Timer? _locationTimer;
+  StreamSubscription<Position>? _locationSubscription;
+  DateTime? _lastLocationSentAt;
 
   @override
   void initState() {
@@ -287,6 +288,8 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       }
 
       _showMessage(response.message);
+      _locationUpdatesEnabled = false;
+      _stopLocationLoop();
       final refreshed = await _loadDashboard();
       if (!mounted) {
         return;
@@ -685,7 +688,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       _shownArrivedPickupPointIds.clear();
     }
 
-    if (_locationUpdatesEnabled && _locationTimer == null) {
+    if (_locationUpdatesEnabled && _locationSubscription == null) {
       _startLocationLoop();
     } else if (!_locationUpdatesEnabled &&
         _locationState == DriverLocationState.inactive) {
@@ -698,22 +701,68 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   }
 
   void _startLocationLoop() {
-    if (_locationTimer != null) {
+    if (_locationSubscription != null) {
       return;
     }
 
-    _locationTimer = Timer.periodic(
-      const Duration(seconds: 30),
-      (_) => _sendLocationUpdate(),
-    );
+    final locationSettings = defaultTargetPlatform == TargetPlatform.android
+        ? AndroidSettings(
+            accuracy: LocationAccuracy.high,
+            distanceFilter: 0,
+            intervalDuration: Duration(seconds: 5),
+            foregroundNotificationConfig: ForegroundNotificationConfig(
+              notificationTitle: 'Trip tracking active',
+              notificationText:
+                  'School Service Monitor is sharing the bus location for the active trip.',
+              notificationChannelName: 'Active trip tracking',
+              enableWakeLock: true,
+              setOngoing: true,
+            ),
+          )
+        : const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            distanceFilter: 0,
+          );
+
+    _locationSubscription = Geolocator.getPositionStream(
+      locationSettings: locationSettings,
+    ).listen(_handleLocationPosition, onError: _handleLocationStreamError);
   }
 
   void _stopLocationLoop() {
-    _locationTimer?.cancel();
-    _locationTimer = null;
+    final subscription = _locationSubscription;
+    _locationSubscription = null;
+    _lastLocationSentAt = null;
+    if (subscription != null) {
+      unawaited(subscription.cancel());
+    }
   }
 
-  Future<void> _sendLocationUpdate() async {
+  void _handleLocationPosition(Position position) {
+    final now = DateTime.now();
+    final lastSentAt = _lastLocationSentAt;
+    if (lastSentAt != null &&
+        now.difference(lastSentAt) < const Duration(seconds: 4)) {
+      return;
+    }
+
+    _lastLocationSentAt = now;
+    unawaited(_sendLocationUpdate(position));
+  }
+
+  void _handleLocationStreamError(Object _) {
+    if (!mounted) {
+      return;
+    }
+
+    setState(() {
+      _locationState = DriverLocationState.failed;
+      _locationMessage =
+          'Location tracking was interrupted. Check GPS permission and reopen the app to retry.';
+    });
+  }
+
+  Future<void> _sendLocationUpdate([Position? streamedPosition]) async {
     final dashboard = _dashboard;
     if (!mounted ||
         dashboard?.activeTrip == null ||
@@ -738,12 +787,14 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         return;
       }
 
-      final position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 12),
-        ),
-      );
+      final position =
+          streamedPosition ??
+          await Geolocator.getCurrentPosition(
+            locationSettings: const LocationSettings(
+              accuracy: LocationAccuracy.high,
+              timeLimit: Duration(seconds: 12),
+            ),
+          );
       if (mounted) {
         setState(() => _lastDriverPosition = position);
       }
@@ -752,6 +803,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       final body = <String, dynamic>{
         'latitude': position.latitude,
         'longitude': position.longitude,
+        'location_accuracy_meters': double.parse(
+          position.accuracy.toStringAsFixed(2),
+        ),
         if (speedKmh != null)
           'speed_kmh': double.parse(speedKmh.toStringAsFixed(2)),
       };
@@ -796,6 +850,10 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         );
       }
     } on DriverDashboardException catch (exception) {
+      if (exception.message.toLowerCase().contains('no active trip')) {
+        _locationUpdatesEnabled = false;
+        _stopLocationLoop();
+      }
       if (mounted) {
         setState(() {
           _locationState = DriverLocationState.failed;
@@ -832,6 +890,12 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         builder: (_) => MobileNotificationsScreen(session: widget.session),
       ),
     );
+  }
+
+  void _logout() {
+    _locationUpdatesEnabled = false;
+    _stopLocationLoop();
+    widget.onLogout();
   }
 
   Future<void> _openQrValidationScreen() async {
@@ -881,7 +945,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
             onPressed: _openNotificationsScreen,
             icon: const Icon(Icons.notifications_outlined),
           ),
-          PrivacyAgreementAction(onLogout: widget.onLogout),
+          PrivacyAgreementAction(onLogout: _logout),
         ],
       ),
       body: SafeArea(
@@ -2221,12 +2285,27 @@ class _DriverLiveMapPreview extends StatefulWidget {
   State<_DriverLiveMapPreview> createState() => _DriverLiveMapPreviewState();
 }
 
-class _DriverLiveMapPreviewState extends State<_DriverLiveMapPreview> {
+class _DriverLiveMapPreviewState extends State<_DriverLiveMapPreview>
+    with SingleTickerProviderStateMixin {
+  static const _busMarkerAnimationDuration = Duration(milliseconds: 4500);
+  static const _tinyMovementMeters = 8.0;
+  static const _maximumAnimatedMovementMeters = 350.0;
+  static const _routeSnapMaxMeters = 180.0;
+  static const _routeFollowMinMeters = 20.0;
+  static const _routeFollowMaxMeters = 300.0;
+  static const _routeIndexSlack = 1;
+
   BitmapDescriptor? _busMarkerIcon;
   BitmapDescriptor? _routeStartMarkerIcon;
   BitmapDescriptor? _routeEndMarkerIcon;
   GoogleMapController? _mapController;
   LatLng? _lastDriverLatLng;
+  late final AnimationController _busMarkerAnimationController;
+  LatLng? _animationStartPosition;
+  LatLng? _animationTargetPosition;
+  List<LatLng>? _animationPathPositions;
+  List<double> _animationPathCumulativeDistances = const <double>[];
+  double _animationPathTotalDistance = 0;
   String? _lastCameraFitSignature;
   DriverPickupPointSummary? _selectedPickupPoint;
 
@@ -2234,6 +2313,10 @@ class _DriverLiveMapPreviewState extends State<_DriverLiveMapPreview> {
   void initState() {
     super.initState();
     _lastDriverLatLng = _latLngFromPosition(widget.driverPosition);
+    _busMarkerAnimationController = AnimationController(
+      vsync: this,
+      duration: _busMarkerAnimationDuration,
+    )..addListener(_updateDisplayedDriverPosition);
     unawaited(_loadBusMarkerIcon());
   }
 
@@ -2249,7 +2332,7 @@ class _DriverLiveMapPreviewState extends State<_DriverLiveMapPreview> {
 
     final nextDriverLatLng = _latLngFromPosition(widget.driverPosition);
     if (nextDriverLatLng != null) {
-      _lastDriverLatLng = nextDriverLatLng;
+      _animateDriverPosition(nextDriverLatLng);
     }
 
     if (_mapController != null && _cameraFitSignature() != null) {
@@ -2261,6 +2344,233 @@ class _DriverLiveMapPreviewState extends State<_DriverLiveMapPreview> {
         unawaited(_fitMapIfNeeded());
       });
     }
+  }
+
+  void _animateDriverPosition(LatLng target) {
+    final current = _lastDriverLatLng;
+    if (current == null) {
+      _lastDriverLatLng = target;
+      return;
+    }
+
+    final distanceMeters = Geolocator.distanceBetween(
+      current.latitude,
+      current.longitude,
+      target.latitude,
+      target.longitude,
+    );
+    if (distanceMeters <= _tinyMovementMeters) {
+      return;
+    }
+
+    if (distanceMeters >= _maximumAnimatedMovementMeters) {
+      _busMarkerAnimationController.stop();
+      _lastDriverLatLng = target;
+      return;
+    }
+
+    final routeFollowPositions = _buildRoadFollowPositions(
+      current,
+      target,
+      widget.activeTripDirectionValue ?? 'outbound',
+      distanceMeters,
+    );
+
+    _animationStartPosition = current;
+    _animationTargetPosition = target;
+    _setAnimationPath(routeFollowPositions);
+    _busMarkerAnimationController.forward(from: 0);
+  }
+
+  void _updateDisplayedDriverPosition() {
+    final start = _animationStartPosition;
+    final target = _animationTargetPosition;
+    if (!mounted || start == null || target == null) {
+      return;
+    }
+
+    final progress = _busMarkerAnimationController.value;
+    final pathPosition = _positionAlongAnimationPath(progress);
+    setState(() {
+      _lastDriverLatLng =
+          pathPosition ??
+          LatLng(
+            start.latitude + ((target.latitude - start.latitude) * progress),
+            start.longitude + ((target.longitude - start.longitude) * progress),
+          );
+    });
+  }
+
+  void _setAnimationPath(List<LatLng>? positions) {
+    final normalized = _normalizePathPositions(positions ?? const <LatLng>[]);
+    if (normalized.length < 2) {
+      _animationPathPositions = null;
+      _animationPathCumulativeDistances = const <double>[];
+      _animationPathTotalDistance = 0;
+      return;
+    }
+
+    final cumulativeDistances = <double>[0];
+    var totalDistance = 0.0;
+    for (var index = 1; index < normalized.length; index += 1) {
+      totalDistance += _distanceMeters(
+        normalized[index - 1],
+        normalized[index],
+      );
+      cumulativeDistances.add(totalDistance);
+    }
+
+    if (totalDistance <= 0) {
+      _animationPathPositions = null;
+      _animationPathCumulativeDistances = const <double>[];
+      _animationPathTotalDistance = 0;
+      return;
+    }
+
+    _animationPathPositions = normalized;
+    _animationPathCumulativeDistances = cumulativeDistances;
+    _animationPathTotalDistance = totalDistance;
+  }
+
+  LatLng? _positionAlongAnimationPath(double progress) {
+    final positions = _animationPathPositions;
+    if (positions == null ||
+        positions.length < 2 ||
+        _animationPathCumulativeDistances.length != positions.length ||
+        _animationPathTotalDistance <= 0) {
+      return null;
+    }
+
+    final boundedProgress = progress.clamp(0.0, 1.0).toDouble();
+    final targetDistance = _animationPathTotalDistance * boundedProgress;
+    var segmentIndex = 0;
+    while (segmentIndex < positions.length - 2 &&
+        _animationPathCumulativeDistances[segmentIndex + 1] < targetDistance) {
+      segmentIndex += 1;
+    }
+
+    final segmentStart = positions[segmentIndex];
+    final segmentEnd = positions[segmentIndex + 1];
+    final segmentStartDistance =
+        _animationPathCumulativeDistances[segmentIndex];
+    final segmentEndDistance =
+        _animationPathCumulativeDistances[segmentIndex + 1];
+    final segmentDistance = segmentEndDistance - segmentStartDistance;
+    final segmentProgress = segmentDistance <= 0
+        ? 1.0
+        : ((targetDistance - segmentStartDistance) / segmentDistance)
+              .clamp(0.0, 1.0)
+              .toDouble();
+
+    return LatLng(
+      segmentStart.latitude +
+          ((segmentEnd.latitude - segmentStart.latitude) * segmentProgress),
+      segmentStart.longitude +
+          ((segmentEnd.longitude - segmentStart.longitude) * segmentProgress),
+    );
+  }
+
+  List<LatLng>? _buildRoadFollowPositions(
+    LatLng fromPosition,
+    LatLng toPosition,
+    String tripDirection,
+    double movementDistanceMeters,
+  ) {
+    if (movementDistanceMeters < _routeFollowMinMeters ||
+        movementDistanceMeters > _routeFollowMaxMeters) {
+      return null;
+    }
+
+    final routePoints = _routePolylinePoints();
+    if (routePoints.length < 2) {
+      return null;
+    }
+
+    final fromRoutePoint = _nearestMarkerRoutePoint(fromPosition, routePoints);
+    final toRoutePoint = _nearestMarkerRoutePoint(toPosition, routePoints);
+    if (fromRoutePoint == null ||
+        toRoutePoint == null ||
+        fromRoutePoint.distanceMeters > _routeSnapMaxMeters ||
+        toRoutePoint.distanceMeters > _routeSnapMaxMeters) {
+      return null;
+    }
+
+    final normalizedDirection = tripDirection == 'return'
+        ? 'return'
+        : 'outbound';
+    final indexDelta = toRoutePoint.index - fromRoutePoint.index;
+    if (indexDelta.abs() <= _routeIndexSlack) {
+      return null;
+    }
+
+    if (normalizedDirection == 'return' && indexDelta > _routeIndexSlack) {
+      return null;
+    }
+
+    if (normalizedDirection == 'outbound' && indexDelta < -_routeIndexSlack) {
+      return null;
+    }
+
+    final positions = <LatLng>[fromPosition];
+    if (normalizedDirection == 'return') {
+      for (
+        var index = fromRoutePoint.index;
+        index >= toRoutePoint.index;
+        index -= 1
+      ) {
+        positions.add(routePoints[index]);
+      }
+    } else {
+      for (
+        var index = fromRoutePoint.index;
+        index <= toRoutePoint.index;
+        index += 1
+      ) {
+        positions.add(routePoints[index]);
+      }
+    }
+    positions.add(toPosition);
+
+    return positions;
+  }
+
+  _DriverMarkerRoutePoint? _nearestMarkerRoutePoint(
+    LatLng position,
+    List<LatLng> routePoints,
+  ) {
+    if (routePoints.isEmpty) {
+      return null;
+    }
+
+    _DriverMarkerRoutePoint? nearest;
+    for (var index = 0; index < routePoints.length; index += 1) {
+      final distanceMeters = _distanceMeters(position, routePoints[index]);
+      if (nearest == null || distanceMeters < nearest.distanceMeters) {
+        nearest = _DriverMarkerRoutePoint(index, distanceMeters);
+      }
+    }
+
+    return nearest;
+  }
+
+  List<LatLng> _normalizePathPositions(List<LatLng> positions) {
+    final normalized = <LatLng>[];
+    for (final position in positions) {
+      final previous = normalized.isEmpty ? null : normalized.last;
+      if (previous != null && _distanceMeters(previous, position) <= 0.5) {
+        continue;
+      }
+      normalized.add(position);
+    }
+
+    return normalized;
+  }
+
+  @override
+  void dispose() {
+    _busMarkerAnimationController.dispose();
+    _mapController?.dispose();
+    super.dispose();
   }
 
   Future<void> _loadBusMarkerIcon() async {
@@ -2326,11 +2636,7 @@ class _DriverLiveMapPreviewState extends State<_DriverLiveMapPreview> {
   @override
   Widget build(BuildContext context) {
     final latestDriverLatLng = _latLngFromPosition(widget.driverPosition);
-    if (latestDriverLatLng != null) {
-      _lastDriverLatLng = latestDriverLatLng;
-    }
-
-    final driverLatLng = latestDriverLatLng ?? _lastDriverLatLng;
+    final driverLatLng = _lastDriverLatLng ?? latestDriverLatLng;
     final pickupMarkers = widget.pickupPoints
         .where((pickupPoint) => pickupPoint.latLng != null)
         .toList(growable: false);
@@ -2384,6 +2690,7 @@ class _DriverLiveMapPreviewState extends State<_DriverLiveMapPreview> {
           markerId: const MarkerId('route_start'),
           position: routeStart,
           zIndexInt: 10,
+          anchor: const Offset(0.5, 0.5),
           icon:
               _routeStartMarkerIcon ??
               BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueBlue),
@@ -2394,6 +2701,7 @@ class _DriverLiveMapPreviewState extends State<_DriverLiveMapPreview> {
           markerId: const MarkerId('route_end'),
           position: routeEnd,
           zIndexInt: 10,
+          anchor: const Offset(0.5, 0.5),
           icon:
               _routeEndMarkerIcon ??
               BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
@@ -3269,6 +3577,13 @@ class _PolylineDecodeResult {
 
   final int value;
   final int nextIndex;
+}
+
+class _DriverMarkerRoutePoint {
+  const _DriverMarkerRoutePoint(this.index, this.distanceMeters);
+
+  final int index;
+  final double distanceMeters;
 }
 
 class _DriverMapFallbackPanel extends StatelessWidget {

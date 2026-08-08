@@ -1,14 +1,32 @@
 class ApiConfig {
   const ApiConfig._();
 
-  static const String mobileBaseUrl = String.fromEnvironment(
+  static const String _mobileApiBaseUrlOverride = String.fromEnvironment(
     'MOBILE_API_BASE_URL',
-    defaultValue: 'http://127.0.0.1:8000/api/mobile',
+    defaultValue: '',
   );
 
   static const String _webBaseUrlOverride = String.fromEnvironment(
     'MOBILE_WEB_BASE_URL',
+    defaultValue: '',
   );
+
+  static String get mobileBaseUrl {
+    final normalized = _normalizeBaseUrl(_mobileApiBaseUrlOverride);
+    if (normalized.isEmpty) {
+      throw const FormatException(
+        'MOBILE_API_BASE_URL is empty. Set it to the production mobile API base URL, for example https://example.com/api/mobile.',
+      );
+    }
+
+    if (!normalized.endsWith('/api/mobile')) {
+      throw FormatException(
+        'MOBILE_API_BASE_URL must end with /api/mobile. Received: $normalized',
+      );
+    }
+
+    return normalized;
+  }
 
   static String get webBaseUrl {
     final override = _normalizeBaseUrl(_webBaseUrlOverride);

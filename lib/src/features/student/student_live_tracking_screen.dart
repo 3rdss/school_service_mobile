@@ -888,16 +888,288 @@ class _LiveMapPanel extends StatefulWidget {
   State<_LiveMapPanel> createState() => _LiveMapPanelState();
 }
 
-class _LiveMapPanelState extends State<_LiveMapPanel> {
+class _LiveMapPanelState extends State<_LiveMapPanel>
+    with SingleTickerProviderStateMixin {
+  static const _busMarkerAnimationDuration = Duration(milliseconds: 4500);
+  static const _tinyMovementMeters = 8.0;
+  static const _maximumAnimatedMovementMeters = 350.0;
+  static const _routeSnapMaxMeters = 180.0;
+  static const _routeFollowMinMeters = 20.0;
+  static const _routeFollowMaxMeters = 300.0;
+  static const _routeIndexSlack = 1;
+
   BitmapDescriptor? _busMarkerIcon;
   BitmapDescriptor? _routeStartMarkerIcon;
   BitmapDescriptor? _routeEndMarkerIcon;
   PickupPointMapData? _manualSelectedPickupPoint;
+  late final AnimationController _busMarkerAnimationController;
+  LatLng? _displayedBusPosition;
+  LatLng? _animationStartPosition;
+  LatLng? _animationTargetPosition;
+  List<LatLng>? _animationPathPositions;
+  List<double> _animationPathCumulativeDistances = const <double>[];
+  double _animationPathTotalDistance = 0;
 
   @override
   void initState() {
     super.initState();
+    _displayedBusPosition = widget.data.latLng;
+    _busMarkerAnimationController = AnimationController(
+      vsync: this,
+      duration: _busMarkerAnimationDuration,
+    )..addListener(_updateDisplayedBusPosition);
     unawaited(_loadMarkerIcons());
+  }
+
+  @override
+  void didUpdateWidget(_LiveMapPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+
+    final target = widget.data.latLng;
+    if (target == null) {
+      _busMarkerAnimationController.stop();
+      _displayedBusPosition = null;
+      return;
+    }
+
+    final current = _displayedBusPosition;
+    if (current == null) {
+      _displayedBusPosition = target;
+      return;
+    }
+
+    final distanceMeters = _latLngDistanceMeters(current, target);
+    if (distanceMeters <= _tinyMovementMeters) {
+      return;
+    }
+
+    if (distanceMeters >= _maximumAnimatedMovementMeters) {
+      _busMarkerAnimationController.stop();
+      _displayedBusPosition = target;
+      return;
+    }
+
+    final routeFollowPositions = _buildRoadFollowPositions(
+      current,
+      target,
+      widget.data.tripDirectionValue,
+      distanceMeters,
+    );
+
+    _animationStartPosition = current;
+    _animationTargetPosition = target;
+    _setAnimationPath(routeFollowPositions);
+    _busMarkerAnimationController.forward(from: 0);
+  }
+
+  void _updateDisplayedBusPosition() {
+    final start = _animationStartPosition;
+    final target = _animationTargetPosition;
+    if (!mounted || start == null || target == null) {
+      return;
+    }
+
+    final progress = _busMarkerAnimationController.value;
+    final pathPosition = _positionAlongAnimationPath(progress);
+    setState(() {
+      _displayedBusPosition =
+          pathPosition ??
+          LatLng(
+            start.latitude + ((target.latitude - start.latitude) * progress),
+            start.longitude + ((target.longitude - start.longitude) * progress),
+          );
+    });
+  }
+
+  void _setAnimationPath(List<LatLng>? positions) {
+    final normalized = _normalizePathPositions(positions ?? const <LatLng>[]);
+    if (normalized.length < 2) {
+      _animationPathPositions = null;
+      _animationPathCumulativeDistances = const <double>[];
+      _animationPathTotalDistance = 0;
+      return;
+    }
+
+    final cumulativeDistances = <double>[0];
+    var totalDistance = 0.0;
+    for (var index = 1; index < normalized.length; index += 1) {
+      totalDistance += _latLngDistanceMeters(
+        normalized[index - 1],
+        normalized[index],
+      );
+      cumulativeDistances.add(totalDistance);
+    }
+
+    if (totalDistance <= 0) {
+      _animationPathPositions = null;
+      _animationPathCumulativeDistances = const <double>[];
+      _animationPathTotalDistance = 0;
+      return;
+    }
+
+    _animationPathPositions = normalized;
+    _animationPathCumulativeDistances = cumulativeDistances;
+    _animationPathTotalDistance = totalDistance;
+  }
+
+  LatLng? _positionAlongAnimationPath(double progress) {
+    final positions = _animationPathPositions;
+    if (positions == null ||
+        positions.length < 2 ||
+        _animationPathCumulativeDistances.length != positions.length ||
+        _animationPathTotalDistance <= 0) {
+      return null;
+    }
+
+    final boundedProgress = progress.clamp(0.0, 1.0).toDouble();
+    final targetDistance = _animationPathTotalDistance * boundedProgress;
+    var segmentIndex = 0;
+    while (segmentIndex < positions.length - 2 &&
+        _animationPathCumulativeDistances[segmentIndex + 1] < targetDistance) {
+      segmentIndex += 1;
+    }
+
+    final segmentStart = positions[segmentIndex];
+    final segmentEnd = positions[segmentIndex + 1];
+    final segmentStartDistance =
+        _animationPathCumulativeDistances[segmentIndex];
+    final segmentEndDistance =
+        _animationPathCumulativeDistances[segmentIndex + 1];
+    final segmentDistance = segmentEndDistance - segmentStartDistance;
+    final segmentProgress = segmentDistance <= 0
+        ? 1.0
+        : ((targetDistance - segmentStartDistance) / segmentDistance)
+              .clamp(0.0, 1.0)
+              .toDouble();
+
+    return LatLng(
+      segmentStart.latitude +
+          ((segmentEnd.latitude - segmentStart.latitude) * segmentProgress),
+      segmentStart.longitude +
+          ((segmentEnd.longitude - segmentStart.longitude) * segmentProgress),
+    );
+  }
+
+  List<LatLng>? _buildRoadFollowPositions(
+    LatLng fromPosition,
+    LatLng toPosition,
+    String tripDirection,
+    double movementDistanceMeters,
+  ) {
+    if (movementDistanceMeters < _routeFollowMinMeters ||
+        movementDistanceMeters > _routeFollowMaxMeters) {
+      return null;
+    }
+
+    final routePoints = _routePoints();
+    if (routePoints.length < 2) {
+      return null;
+    }
+
+    final fromRoutePoint = _nearestRoutePoint(fromPosition, routePoints);
+    final toRoutePoint = _nearestRoutePoint(toPosition, routePoints);
+    if (fromRoutePoint == null ||
+        toRoutePoint == null ||
+        fromRoutePoint.distanceMeters > _routeSnapMaxMeters ||
+        toRoutePoint.distanceMeters > _routeSnapMaxMeters) {
+      return null;
+    }
+
+    final normalizedDirection = tripDirection == 'return'
+        ? 'return'
+        : 'outbound';
+    final indexDelta = toRoutePoint.index - fromRoutePoint.index;
+    if (indexDelta.abs() <= _routeIndexSlack) {
+      return null;
+    }
+
+    if (normalizedDirection == 'return' && indexDelta > _routeIndexSlack) {
+      return null;
+    }
+
+    if (normalizedDirection == 'outbound' && indexDelta < -_routeIndexSlack) {
+      return null;
+    }
+
+    final positions = <LatLng>[fromPosition];
+    if (normalizedDirection == 'return') {
+      for (
+        var index = fromRoutePoint.index;
+        index >= toRoutePoint.index;
+        index -= 1
+      ) {
+        positions.add(routePoints[index]);
+      }
+    } else {
+      for (
+        var index = fromRoutePoint.index;
+        index <= toRoutePoint.index;
+        index += 1
+      ) {
+        positions.add(routePoints[index]);
+      }
+    }
+    positions.add(toPosition);
+
+    return positions;
+  }
+
+  List<LatLng> _routePoints() {
+    final routeMap = widget.routeMap;
+    final routePolylinePoints = routeMap?.polylinePoints ?? const <LatLng>[];
+    if (routePolylinePoints.length >= 2) {
+      return routePolylinePoints;
+    }
+
+    final routeStart = routeMap?.routeStartLatLng;
+    final routeEnd = routeMap?.routeEndLatLng;
+    if (routeStart != null && routeEnd != null) {
+      return <LatLng>[routeStart, routeEnd];
+    }
+
+    return const <LatLng>[];
+  }
+
+  _MarkerRoutePoint? _nearestRoutePoint(
+    LatLng position,
+    List<LatLng> routePoints,
+  ) {
+    if (routePoints.isEmpty) {
+      return null;
+    }
+
+    _MarkerRoutePoint? nearest;
+    for (var index = 0; index < routePoints.length; index += 1) {
+      final distanceMeters = _latLngDistanceMeters(
+        position,
+        routePoints[index],
+      );
+      if (nearest == null || distanceMeters < nearest.distanceMeters) {
+        nearest = _MarkerRoutePoint(index, distanceMeters);
+      }
+    }
+
+    return nearest;
+  }
+
+  List<LatLng> _normalizePathPositions(List<LatLng> positions) {
+    final normalized = <LatLng>[];
+    for (final position in positions) {
+      final previous = normalized.isEmpty ? null : normalized.last;
+      if (previous != null &&
+          _latLngDistanceMeters(previous, position) <= 0.5) {
+        continue;
+      }
+      normalized.add(position);
+    }
+
+    return normalized;
+  }
+
+  @override
+  void dispose() {
+    _busMarkerAnimationController.dispose();
+    super.dispose();
   }
 
   Future<void> _loadMarkerIcons() async {
@@ -930,7 +1202,8 @@ class _LiveMapPanelState extends State<_LiveMapPanel> {
     final pickupPoints = widget.pickupPoints
         .where((pickupPoint) => pickupPoint.latLng != null)
         .toList(growable: false);
-    final position = data.latLng;
+    final receivedPosition = data.latLng;
+    final position = _displayedBusPosition ?? receivedPosition;
     final activeRequestPickupPoint = _pickupPointFromActiveWaitingState(
       pickupPoints,
       widget.activePickupPointId,
@@ -1026,6 +1299,7 @@ class _LiveMapPanelState extends State<_LiveMapPanel> {
                         markerId: const MarkerId('route_start'),
                         position: routeStart,
                         zIndexInt: 10,
+                        anchor: const Offset(0.5, 0.5),
                         icon:
                             _routeStartMarkerIcon ??
                             BitmapDescriptor.defaultMarkerWithHue(
@@ -1038,6 +1312,7 @@ class _LiveMapPanelState extends State<_LiveMapPanel> {
                         markerId: const MarkerId('route_end'),
                         position: routeEnd,
                         zIndexInt: 10,
+                        anchor: const Offset(0.5, 0.5),
                         icon:
                             _routeEndMarkerIcon ??
                             BitmapDescriptor.defaultMarkerWithHue(
@@ -1854,6 +2129,24 @@ bool get _canRenderGoogleMap {
   return !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 }
 
+double _latLngDistanceMeters(LatLng first, LatLng second) {
+  const earthRadiusMeters = 6371000.0;
+  final firstLatitude = first.latitude * math.pi / 180;
+  final secondLatitude = second.latitude * math.pi / 180;
+  final latitudeDelta = (second.latitude - first.latitude) * math.pi / 180;
+  final longitudeDelta = (second.longitude - first.longitude) * math.pi / 180;
+  final haversine =
+      math.sin(latitudeDelta / 2) * math.sin(latitudeDelta / 2) +
+      math.cos(firstLatitude) *
+          math.cos(secondLatitude) *
+          math.sin(longitudeDelta / 2) *
+          math.sin(longitudeDelta / 2);
+
+  return earthRadiusMeters *
+      2 *
+      math.atan2(math.sqrt(haversine), math.sqrt(1 - haversine));
+}
+
 class _LocationFallbackPanel extends StatelessWidget {
   const _LocationFallbackPanel({
     required this.data,
@@ -2524,6 +2817,13 @@ class _PolylineDecodeResult {
 
   final int value;
   final int nextIndex;
+}
+
+class _MarkerRoutePoint {
+  const _MarkerRoutePoint(this.index, this.distanceMeters);
+
+  final int index;
+  final double distanceMeters;
 }
 
 String _coordinateLabel(Object? value) {

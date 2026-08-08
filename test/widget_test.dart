@@ -5,13 +5,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:school_service_mobile/main.dart';
 import 'package:school_service_mobile/src/features/privacy/mobile_privacy_acceptance_screen.dart';
 import 'package:school_service_mobile/src/services/auth_session.dart';
+import 'package:school_service_mobile/src/services/credential_storage.dart';
 import 'package:school_service_mobile/src/widgets/privacy_agreement_action.dart';
 
 void main() {
   testWidgets('renders the school service login screen', (tester) async {
     SharedPreferences.setMockInitialValues({});
 
-    await tester.pumpWidget(const SchoolServiceApp());
+    await tester.pumpWidget(
+      SchoolServiceApp(
+        authSession: AuthSession(credentialStorage: EmptyCredentialStorage()),
+      ),
+    );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
 
@@ -115,4 +120,15 @@ void main() {
     );
     expect(agreeButton.onPressed, isNotNull);
   });
+}
+
+class EmptyCredentialStorage implements CredentialStorage {
+  @override
+  Future<void> deleteToken() async {}
+
+  @override
+  Future<String?> readToken() async => null;
+
+  @override
+  Future<void> writeToken(String token) async {}
 }

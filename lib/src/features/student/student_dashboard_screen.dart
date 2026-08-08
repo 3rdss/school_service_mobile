@@ -91,6 +91,36 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
     return 'student_dashboard_dismissed_cannot_wait_$userId';
   }
 
+  String get _selectedBusPrefsKey {
+    final userId = widget.session.user['id']?.toString() ?? widget.session.name;
+    return 'student_dashboard_selected_bus_$userId';
+  }
+
+  Future<int?> _loadSavedSelectedBusId() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getInt(_selectedBusPrefsKey);
+  }
+
+  Future<void> _saveSelectedBusId(int busId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_selectedBusPrefsKey, busId);
+  }
+
+  Future<void> _clearSavedSelectedBusId() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_selectedBusPrefsKey);
+  }
+
+  int? _validSelectedBusId(StudentDashboardData dashboard, int? busId) {
+    if (busId == null) {
+      return null;
+    }
+
+    return dashboard.availableBuses.any((bus) => bus.id == busId)
+        ? busId
+        : null;
+  }
+
   Future<void> _loadDismissedCannotWaitKeys() async {
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) {
@@ -298,6 +328,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
           'action_type': actionType,
           'current_latitude': position.latitude,
           'current_longitude': position.longitude,
+          'location_accuracy_meters': position.accuracy,
         },
       );
 
@@ -371,6 +402,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
           'action_type': actionType,
           'current_latitude': position.latitude,
           'current_longitude': position.longitude,
+          'location_accuracy_meters': position.accuracy,
         },
       );
 
@@ -444,6 +476,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
     }
 
     if (busId == null) {
+      unawaited(_clearSavedSelectedBusId());
       setState(() {
         _selectedBusId = null;
         _routeDetail = null;
@@ -460,6 +493,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
       _selectedBusId = busId;
       _waitingActionNotice = null;
     });
+    unawaited(_saveSelectedBusId(busId));
     _loadRouteDetailForSelectedBus();
   }
 
@@ -552,14 +586,25 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
 
     try {
       final dashboard = await _loadDashboard();
+      final savedBusId = await _loadSavedSelectedBusId();
       if (!mounted) {
         return;
       }
 
+      final restoredBusId = _validSelectedBusId(dashboard, savedBusId);
       setState(() {
         _dashboard = dashboard;
+        _selectedBusId = restoredBusId;
         _isLoading = false;
       });
+
+      if (savedBusId != null && restoredBusId == null) {
+        unawaited(_clearSavedSelectedBusId());
+      }
+
+      if (restoredBusId != null) {
+        await _loadRouteDetailForSelectedBus();
+      }
     } on StudentDashboardException catch (exception) {
       if (!mounted) {
         return;
@@ -585,10 +630,16 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
         return;
       }
 
+      final selectedBusIsStillValid =
+          _validSelectedBusId(dashboard, _selectedBusId) != null;
+      if (!selectedBusIsStillValid) {
+        unawaited(_clearSavedSelectedBusId());
+      }
+
       setState(() {
         _dashboard = dashboard;
         _waitingActionNotice = null;
-        if (!dashboard.availableBuses.any((bus) => bus.id == _selectedBusId)) {
+        if (!selectedBusIsStillValid) {
           _selectedBusId = null;
           _routeDetail = null;
           _routeDetailError = null;
