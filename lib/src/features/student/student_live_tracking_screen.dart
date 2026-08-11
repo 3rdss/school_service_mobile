@@ -24,6 +24,7 @@ class StudentLiveTrackingPreview extends StatefulWidget {
     this.fallbackRouteName,
     this.fallbackDriverName,
     this.showDriverInSummary = false,
+    this.reconnectRevision = 0,
     this.routeMap,
     this.activePickupPointId,
     this.activePickupPointLatitude,
@@ -43,6 +44,7 @@ class StudentLiveTrackingPreview extends StatefulWidget {
   final String? fallbackRouteName;
   final String? fallbackDriverName;
   final bool showDriverInSummary;
+  final int reconnectRevision;
   final RouteMapData? routeMap;
   final int? activePickupPointId;
   final double? activePickupPointLatitude;
@@ -64,6 +66,7 @@ class _StudentLiveTrackingPreviewState
   Stream<DocumentSnapshot<Map<String, dynamic>>>? _liveStream;
   String? _liveStreamKey;
   bool _isConnecting = false;
+  bool _hasConnectionError = false;
   String? _message;
 
   @override
@@ -86,11 +89,26 @@ class _StudentLiveTrackingPreviewState
       if (_firestore == null) {
         unawaited(_connectFirebaseIfNeeded());
       }
+    } else if (oldWidget.reconnectRevision != widget.reconnectRevision) {
+      unawaited(_reconnectFirebase());
     }
   }
 
-  Future<void> _connectFirebaseIfNeeded() async {
-    if (_firestore != null) {
+  Future<void> _reconnectFirebase() async {
+    if (_isConnecting || widget.barangayId == null) {
+      return;
+    }
+
+    setState(() {
+      _message = 'Refreshing live tracking...';
+      _hasConnectionError = false;
+    });
+
+    await _connectFirebaseIfNeeded(forceReconnect: true);
+  }
+
+  Future<void> _connectFirebaseIfNeeded({bool forceReconnect = false}) async {
+    if (_firestore != null && !forceReconnect) {
       setState(_syncLiveStream);
       return;
     }
@@ -135,21 +153,30 @@ class _StudentLiveTrackingPreviewState
 
       setState(() {
         _firestore = FirebaseFirestore.instanceFor(app: app);
+        _liveStream = null;
+        _liveStreamKey = null;
         _syncLiveStream();
         _message = 'Live tracking is ready.';
+        _hasConnectionError = false;
       });
     } on StudentLiveTrackingException catch (exception) {
       if (!mounted) {
         return;
       }
 
-      setState(() => _message = exception.message);
+      setState(() {
+        _message = exception.message;
+        _hasConnectionError = true;
+      });
     } catch (_) {
       if (!mounted) {
         return;
       }
 
-      setState(() => _message = 'Live tracking failed to connect.');
+      setState(() {
+        _message = 'Live tracking failed to connect.';
+        _hasConnectionError = true;
+      });
     } finally {
       if (mounted) {
         setState(() => _isConnecting = false);
@@ -199,6 +226,14 @@ class _StudentLiveTrackingPreviewState
                 : Icons.check_circle_outline,
             message: message,
             color: _firestore == null ? Colors.orange : Colors.green,
+          ),
+          const SizedBox(height: 12),
+        ],
+        if (_hasConnectionError && !_isConnecting) ...[
+          OutlinedButton.icon(
+            onPressed: () => _connectFirebaseIfNeeded(),
+            icon: const Icon(Icons.refresh),
+            label: const Text('Retry Live Tracking'),
           ),
           const SizedBox(height: 12),
         ],
@@ -758,9 +793,13 @@ class _LiveBusCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final visibleSummary = <Widget>[
+      _OperationalStatusPanel(status: data.tripStatus),
+      const SizedBox(height: 12),
       if (!data.hasLocation)
         const _DetailRow(label: 'Location', value: 'Waiting for live location'),
       _DetailRow(label: 'Bus', value: data.busName),
+      if (_isUsefulDetail(data.driverName))
+        _DetailRow(label: 'Driver', value: data.driverName),
       _DetailRow(label: 'Route', value: data.routeName),
       if (_isUsefulDetail(data.lastLocationAt))
         _DetailRow(label: 'Last Updated', value: data.lastLocationAt),
@@ -2609,7 +2648,12 @@ class LiveBusSnapshot {
         _doubleOrNull(latitude) != null && _doubleOrNull(longitude) != null;
 
     return LiveBusSnapshot(
-      tripStatus: _string(json['trip_status'], 'No live trip data yet'),
+      tripStatus: _operationalStatusLabel(
+        _string(
+          json['operational_status'],
+          _string(json['trip_status'], 'available'),
+        ),
+      ),
       driverName: _string(
         json['driver_name'],
         fallbackDriverName ?? 'Driver unavailable',
@@ -2630,6 +2674,74 @@ class LiveBusSnapshot {
       hasLocation: hasLocation,
     );
   }
+}
+
+class _OperationalStatusPanel extends StatelessWidget {
+  const _OperationalStatusPanel({required this.status});
+
+  final String status;
+
+  @override
+  Widget build(BuildContext context) {
+    final normalized = status.trim().toLowerCase();
+    final color = switch (normalized) {
+      'available' => Colors.green,
+      'on the way' => Colors.blue,
+      'arrived' => Colors.amber.shade800,
+      'departed' => Colors.deepPurple,
+      'ended' => Colors.grey.shade800,
+      _ => Colors.blueGrey,
+    };
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          children: [
+            Icon(Icons.directions_bus_outlined, color: color),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Today Status',
+                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      color: color,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    status,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+String _operationalStatusLabel(String rawStatus) {
+  return switch (rawStatus.trim().toLowerCase()) {
+    'active' || 'on_the_way' => 'On the Way',
+    'arrived' => 'Arrived',
+    'departed' => 'Departed',
+    'ended' => 'Ended',
+    'available' => 'Available',
+    _ => 'Available',
+  };
 }
 
 class StudentLiveTrackingException implements Exception {

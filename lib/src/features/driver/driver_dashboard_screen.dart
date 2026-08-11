@@ -56,6 +56,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   Position? _lastDriverPosition;
   int? _activeMapTripId;
   int? _lastArrivedPickupPointId;
+  String? _liveOperationalStatus;
   int _pickupInfoWindowRequestId = 0;
   final Set<int> _actionIds = <int>{};
   final Set<int> _departedReturnTripIds = <int>{};
@@ -253,7 +254,10 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         return;
       }
 
-      setState(() => _dashboard = refreshed);
+      setState(() {
+        _dashboard = refreshed;
+        _liveOperationalStatus = null;
+      });
       _syncLocationLoopWithTrip();
       unawaited(_autoEnableLocationAfterTripStart());
     } on DriverDashboardException catch (exception) {
@@ -295,7 +299,10 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         return;
       }
 
-      setState(() => _dashboard = refreshed);
+      setState(() {
+        _dashboard = refreshed;
+        _liveOperationalStatus = null;
+      });
       _syncLocationLoopWithTrip();
     } on DriverDashboardException catch (exception) {
       _showMessage(exception.message);
@@ -827,6 +834,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       final arrivedPickupPointId = _nullableInt(
         _asMap(response.body['data'])['arrived_pickup_point_id'],
       );
+      final operationalStatus = _string(
+        _asMap(response.body['data'])['operational_status'],
+      );
       final shouldShowArrivedMessage =
           arrivedPickupPointId != null &&
           _shownArrivedPickupPointIds.add(arrivedPickupPointId);
@@ -838,6 +848,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         _lastLocationUpdatedAt = DateTime.now();
         _lastSpeedKmh = speedKmh;
         _lastDriverPosition = position;
+        _liveOperationalStatus = operationalStatus.isEmpty
+            ? _liveOperationalStatus
+            : operationalStatus;
         if (shouldShowArrivedMessage) {
           _lastArrivedPickupPointId = arrivedPickupPointId;
           _pickupInfoWindowRequestId += 1;
@@ -975,7 +988,10 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                     children: [
                       _DriverHeader(data: dashboard),
                       const SizedBox(height: 16),
-                      _DriverStatusCard(data: dashboard),
+                      _DriverStatusCard(
+                        data: dashboard,
+                        liveOperationalStatus: _liveOperationalStatus,
+                      ),
                       const SizedBox(height: 16),
                       _AssignedBusCard(bus: dashboard.assignedBus),
                       const SizedBox(height: 16),
@@ -1775,19 +1791,25 @@ class _DriverHeader extends StatelessWidget {
 }
 
 class _DriverStatusCard extends StatelessWidget {
-  const _DriverStatusCard({required this.data});
+  const _DriverStatusCard({
+    required this.data,
+    required this.liveOperationalStatus,
+  });
 
   final DriverDashboardData data;
+  final String? liveOperationalStatus;
 
   @override
   Widget build(BuildContext context) {
-    final isActive = data.activeTrip != null;
+    final trip = data.activeTrip;
+    final isActive = trip != null;
     final canOperate = data.dashboard.canOperate;
-    final color = !canOperate
-        ? Colors.orange
-        : isActive
-        ? Colors.green
-        : Colors.blueGrey;
+    final status = _driverOperationalStatus(
+      trip: trip,
+      canOperate: canOperate,
+      liveOperationalStatus: liveOperationalStatus,
+    );
+    final color = _driverOperationalStatusColor(status);
 
     return Card(
       child: Padding(
@@ -1809,7 +1831,7 @@ class _DriverStatusCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    data.dashboard.currentStatus,
+                    status,
                     style: Theme.of(context).textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.w700,
                     ),
@@ -1826,6 +1848,37 @@ class _DriverStatusCard extends StatelessWidget {
       ),
     );
   }
+}
+
+String _driverOperationalStatus({
+  required DriverTripSummary? trip,
+  required bool canOperate,
+  required String? liveOperationalStatus,
+}) {
+  if (trip == null) {
+    return canOperate ? 'Available' : 'Bus Unavailable';
+  }
+
+  if (trip.tripDirectionValue == 'return') {
+    return trip.departedForBarangayRoute ? 'Departed' : 'Arrived';
+  }
+
+  return switch (liveOperationalStatus?.trim().toLowerCase()) {
+    'arrived' => 'Arrived',
+    'departed' => 'Departed',
+    _ => 'On the Way',
+  };
+}
+
+Color _driverOperationalStatusColor(String status) {
+  return switch (status.toLowerCase()) {
+    'available' => Colors.green,
+    'on the way' => Colors.blue,
+    'arrived' => Colors.amber.shade800,
+    'departed' => Colors.deepPurple,
+    'ended' => Colors.grey.shade800,
+    _ => Colors.orange,
+  };
 }
 
 class _AssignedBusCard extends StatelessWidget {

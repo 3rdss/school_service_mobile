@@ -45,6 +45,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   String? _submittingActionType;
   bool _isClearingWaitingState = false;
   bool _waitingStatusPollInFlight = false;
+  int _liveTrackingReconnectRevision = 0;
   Set<String> _dismissedCannotWaitKeys = const {};
   Timer? _waitingStatusTimer;
 
@@ -651,6 +652,9 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
       if (_selectedBusId != null) {
         await _loadRouteDetailForSelectedBus();
       }
+      if (mounted) {
+        setState(() => _liveTrackingReconnectRevision++);
+      }
     } on StudentDashboardException catch (exception) {
       if (!mounted) {
         return;
@@ -789,6 +793,8 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                           routeDetailError: _routeDetailError,
                           submittingActionType: _submittingActionType,
                           isClearingWaitingState: _isClearingWaitingState,
+                          liveTrackingReconnectRevision:
+                              _liveTrackingReconnectRevision,
                           onBusChanged: _handleBusChanged,
                           onSubmitAction: _submitWaitingAction,
                           onSubmitManualFallback: _submitManualFallback,
@@ -1095,6 +1101,7 @@ class BusSummary {
     required this.plateNumber,
     required this.status,
     required this.routeName,
+    required this.driverName,
   });
 
   final int id;
@@ -1102,9 +1109,11 @@ class BusSummary {
   final String plateNumber;
   final String status;
   final String routeName;
+  final String driverName;
 
   factory BusSummary.fromJson(Map<String, dynamic> json) {
     final route = _asMap(json['route']);
+    final driver = _asMap(json['driver']);
 
     return BusSummary(
       id: _int(json['id']),
@@ -1112,6 +1121,7 @@ class BusSummary {
       plateNumber: _string(json['plate_number'], 'N/A'),
       status: _string(json['status'], 'unknown'),
       routeName: _string(route['route_name'], 'No route assigned'),
+      driverName: _string(driver['full_name']),
     );
   }
 }
@@ -1450,7 +1460,7 @@ class _WaitingStateCard extends StatelessWidget {
       final isCannotWait = waitingState.driverResponse == 'cannot_wait';
 
       return _SectionCard(
-        title: 'Today Status',
+        title: 'Current Request',
         icon: Icons.front_hand_outlined,
         children: [
           _InfoRow(label: 'Action', value: waitingState.actionLabel),
@@ -1531,10 +1541,9 @@ class _WaitingStateCard extends StatelessWidget {
     }
 
     return const _EmptyCard(
-      title: 'Today Status',
+      title: 'Current Request',
       icon: Icons.front_hand_outlined,
-      message:
-          'Live Update: No recent driver response yet.\nStatus: Waiting for updates.',
+      message: 'No active wait request right now.',
     );
   }
 }
@@ -1553,6 +1562,7 @@ class _StudentActionCard extends StatelessWidget {
     required this.routeDetailError,
     required this.submittingActionType,
     required this.isClearingWaitingState,
+    required this.liveTrackingReconnectRevision,
     required this.onBusChanged,
     required this.onSubmitAction,
     required this.onSubmitManualFallback,
@@ -1571,6 +1581,7 @@ class _StudentActionCard extends StatelessWidget {
   final String? routeDetailError;
   final String? submittingActionType;
   final bool isClearingWaitingState;
+  final int liveTrackingReconnectRevision;
   final ValueChanged<int?> onBusChanged;
   final ValueChanged<String> onSubmitAction;
   final ValueChanged<String> onSubmitManualFallback;
@@ -1634,8 +1645,10 @@ class _StudentActionCard extends StatelessWidget {
               barangayId: dashboard.student.barangayId,
               selectedBusId: selectedBusId!,
               showEtaPanel: true,
+              reconnectRevision: liveTrackingReconnectRevision,
               fallbackBusName: selectedBus?.busName,
               fallbackRouteName: selectedBus?.routeName ?? route?.routeName,
+              fallbackDriverName: selectedBus?.driverName,
               routeMap: route?.routeMap,
               activePickupPointId: dashboard.activeWaitingState?.pickupPointId,
               activePickupPointLatitude:

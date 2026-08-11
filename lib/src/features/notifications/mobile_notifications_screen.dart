@@ -339,7 +339,7 @@ class _NotificationCard extends StatelessWidget {
                                   strokeWidth: 2,
                                 ),
                               )
-                            : const Icon(Icons.archive_outlined),
+                            : const Icon(Icons.close),
                       ),
                     ],
                   ),

@@ -27,8 +27,8 @@ void main(List<String> arguments) {
   }
 
   final svg = '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 $size $size" shape-rendering="crispEdges" role="img" aria-labelledby="title description">
-  <title id="title">Android pilot app download QR code</title>
-  <desc id="description">Scan to download School Service Monitor version 1.0.0 build 2.</desc>
+  <title id="title">Android app download QR code</title>
+  <desc id="description">Scan to download School Service Monitor version 1.0.0 build 3.</desc>
   <rect width="$size" height="$size" fill="#ffffff"/>
   <path d="$paths" fill="#111827"/>
 </svg>

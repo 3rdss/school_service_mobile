@@ -22,7 +22,7 @@ void main() {
 
     expect(find.text('School Service Monitoring'), findsOneWidget);
     expect(find.byType(TextFormField), findsNWidgets(2));
-    expect(find.text('Sign in'), findsOneWidget);
+    expect(find.text('Log in'), findsOneWidget);
     expect(find.text('Privacy Notice & User Agreement'), findsOneWidget);
   });
 

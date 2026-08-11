@@ -226,7 +226,7 @@ class _LoginScreenState extends State<LoginScreen> {
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
                           : const Icon(Icons.login),
-                      label: Text(_isLoading ? 'Signing in...' : 'Sign in'),
+                      label: Text(_isLoading ? 'Logging in...' : 'Log in'),
                     ),
                     const SizedBox(height: 18),
                     Text(
@@ -304,7 +304,7 @@ class _BrandHeader extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         Text(
-          'Sign in with your approved school service account.',
+          'Log in with your approved school service account.',
           style: theme.textTheme.bodyLarge?.copyWith(
             color: Colors.grey.shade700,
           ),

@@ -32,6 +32,7 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
   bool _isLoading = true;
   bool _isRefreshing = false;
   bool _statusPollInFlight = false;
+  int _liveTrackingReconnectRevision = 0;
   Timer? _statusTimer;
 
   @override
@@ -128,6 +129,7 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
       setState(() {
         _dashboard = dashboard;
         _errorMessage = null;
+        _liveTrackingReconnectRevision++;
       });
     } on ParentDashboardException catch (exception) {
       if (!mounted) {
@@ -288,6 +290,8 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
                               activeWaitingState: dashboard.activeWaitingState,
                               latestBoarding: dashboard.latestBoarding,
                               pickupPoints: dashboard.pickupPoints,
+                              liveTrackingReconnectRevision:
+                                  _liveTrackingReconnectRevision,
                             ),
                           ],
                           const SizedBox(height: 16),
@@ -990,6 +994,7 @@ class _ParentLiveTrackingCard extends StatelessWidget {
     required this.activeWaitingState,
     required this.latestBoarding,
     required this.pickupPoints,
+    required this.liveTrackingReconnectRevision,
   });
 
   final AuthSessionData session;
@@ -999,6 +1004,7 @@ class _ParentLiveTrackingCard extends StatelessWidget {
   final ParentWaitingState? activeWaitingState;
   final ParentBoardingSummary? latestBoarding;
   final List<PickupPointMapData> pickupPoints;
+  final int liveTrackingReconnectRevision;
 
   @override
   Widget build(BuildContext context) {
@@ -1017,6 +1023,7 @@ class _ParentLiveTrackingCard extends StatelessWidget {
           barangayId: parent.barangayId,
           selectedBusId: summary.busId!,
           showEtaPanel: true,
+          reconnectRevision: liveTrackingReconnectRevision,
           fallbackBusName: summary.busName,
           fallbackRouteName: summary.routeName,
           fallbackDriverName: summary.driverName,
