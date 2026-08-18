@@ -22,9 +22,14 @@ class ApiResponse {
 }
 
 class ApiClient {
-  const ApiClient({http.Client? client}) : _client = client;
+  const ApiClient({http.Client? client, String? baseUrl})
+    : _client = client,
+      _baseUrl = baseUrl;
+
+  static void Function(String message)? onSessionInvalidated;
 
   final http.Client? _client;
+  final String? _baseUrl;
 
   http.Client get _http => _client ?? http.Client();
 
@@ -54,7 +59,7 @@ class ApiClient {
     Map<String, dynamic>? body,
     String? token,
   }) async {
-    final baseUrl = ApiConfig.mobileBaseUrl;
+    final baseUrl = _baseUrl ?? ApiConfig.mobileBaseUrl;
     final uri = Uri.parse('$baseUrl$path');
     final headers = <String, String>{
       'Accept': 'application/json',
@@ -87,10 +92,21 @@ class ApiClient {
       );
     }
 
-    return ApiResponse(
+    final apiResponse = ApiResponse(
       statusCode: response.statusCode,
       body: _decodeBody(response, uri),
     );
+
+    final isAuthenticatedRequest = token != null && token.isNotEmpty;
+    final isInactiveResponse =
+        response.statusCode == 403 &&
+        apiResponse.message.toLowerCase().contains('inactive');
+    if (isAuthenticatedRequest &&
+        (response.statusCode == 401 || isInactiveResponse)) {
+      onSessionInvalidated?.call(apiResponse.message);
+    }
+
+    return apiResponse;
   }
 
   Map<String, dynamic> _decodeBody(http.Response response, Uri requestUri) {
@@ -100,9 +116,11 @@ class ApiClient {
 
     final contentType = response.headers['content-type'] ?? 'unknown';
     final normalizedContentType = contentType.toLowerCase();
-    final isJsonResponse = normalizedContentType.contains('application/json') ||
+    final isJsonResponse =
+        normalizedContentType.contains('application/json') ||
         normalizedContentType.contains('+json');
-    final looksLikeHtml = response.body.trimLeft().startsWith('<!DOCTYPE') ||
+    final looksLikeHtml =
+        response.body.trimLeft().startsWith('<!DOCTYPE') ||
         response.body.trimLeft().startsWith('<html') ||
         response.body.trimLeft().startsWith('<body');
 

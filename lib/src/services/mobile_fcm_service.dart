@@ -91,14 +91,13 @@ class MobileFcmService {
   }
 
   Future<void> unregister(String authToken) async {
-    await _tokenRefreshSubscription?.cancel();
-    _tokenRefreshSubscription = null;
-    await _foregroundMessageSubscription?.cancel();
-    _foregroundMessageSubscription = null;
-    await _openedMessageSubscription?.cancel();
-    _openedMessageSubscription = null;
-    _messageHandlersReady = false;
-    _authToken = null;
+    String? savedToken;
+    if (_isSupportedPlatform) {
+      final prefs = await SharedPreferences.getInstance();
+      savedToken = prefs.getString(_lastTokenKey);
+    }
+
+    await deactivateLocally();
 
     if (!_isSupportedPlatform) {
       return;
@@ -106,7 +105,6 @@ class MobileFcmService {
 
     try {
       final prefs = await SharedPreferences.getInstance();
-      final savedToken = prefs.getString(_lastTokenKey);
 
       String? token = savedToken;
       if (token == null || token.isEmpty) {
@@ -129,6 +127,20 @@ class MobileFcmService {
     } catch (_) {
       // Logout should continue even if the push token cannot be removed.
     }
+  }
+
+  Future<void> deactivateLocally() async {
+    await _tokenRefreshSubscription?.cancel();
+    _tokenRefreshSubscription = null;
+    await _foregroundMessageSubscription?.cancel();
+    _foregroundMessageSubscription = null;
+    await _openedMessageSubscription?.cancel();
+    _openedMessageSubscription = null;
+    _messageHandlersReady = false;
+    _authToken = null;
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_lastTokenKey);
   }
 
   void dispose() {

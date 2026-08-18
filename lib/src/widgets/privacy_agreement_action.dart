@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../config/api_config.dart';
+import '../utils/mobile_web_launcher.dart';
 
 class PrivacyAgreementAction extends StatelessWidget {
   const PrivacyAgreementAction({
@@ -14,7 +14,9 @@ class PrivacyAgreementAction extends StatelessWidget {
   final VoidCallback? onFeedback;
 
   static Future<void> open(BuildContext context) async {
-    final uri = ApiConfig.webUri('/privacy-notice-user-agreement');
+    final uri = ApiConfig.webUri(
+      '/privacy-notice-user-agreement?source=mobile',
+    );
     if (uri == null) {
       _showMessage(
         context,
@@ -23,15 +25,9 @@ class PrivacyAgreementAction extends StatelessWidget {
       return;
     }
 
-    try {
-      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
-      if (!opened && context.mounted) {
-        _showMessage(context, 'Unable to open the Privacy Notice.');
-      }
-    } catch (_) {
-      if (context.mounted) {
-        _showMessage(context, 'Unable to open the Privacy Notice.');
-      }
+    final opened = await launchMobileWebPage(uri);
+    if (!opened && context.mounted) {
+      _showMessage(context, 'Unable to open the Privacy Notice.');
     }
   }
 

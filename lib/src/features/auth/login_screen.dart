@@ -1,9 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../config/api_config.dart';
 import '../../services/auth_session.dart';
+import '../../utils/mobile_web_launcher.dart';
 import '../../widgets/privacy_agreement_action.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -11,10 +11,12 @@ class LoginScreen extends StatefulWidget {
     super.key,
     required this.authSession,
     required this.onLoggedIn,
+    this.initialMessage,
   });
 
   final AuthSession authSession;
   final ValueChanged<AuthSessionData> onLoggedIn;
+  final String? initialMessage;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -32,6 +34,7 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   void initState() {
     super.initState();
+    _errorMessage = widget.initialMessage;
     _passwordController.addListener(_handlePasswordChanged);
   }
 
@@ -85,18 +88,9 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  Future<void> _openRegistration(String path) async {
-    await _openWebPage(
-      path: path,
-      configurationMessage:
-          'Registration link is not configured. Set MOBILE_WEB_BASE_URL or use a MOBILE_API_BASE_URL ending in /api/mobile.',
-      failureMessage: 'Unable to open the registration page. Please try again.',
-    );
-  }
-
   Future<void> _openForgotPassword() async {
     await _openWebPage(
-      path: '/forgot-password',
+      path: '/forgot-password?source=mobile',
       configurationMessage:
           'Forgot password link is not configured. Set MOBILE_WEB_BASE_URL or use a MOBILE_API_BASE_URL ending in /api/mobile.',
       failureMessage:
@@ -115,15 +109,9 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
 
-    try {
-      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
-      if (!opened && mounted) {
-        setState(() => _errorMessage = failureMessage);
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(() => _errorMessage = failureMessage);
-      }
+    final opened = await launchMobileWebPage(uri);
+    if (!opened && mounted) {
+      setState(() => _errorMessage = failureMessage);
     }
   }
 
@@ -227,34 +215,6 @@ class _LoginScreenState extends State<LoginScreen> {
                             )
                           : const Icon(Icons.login),
                       label: Text(_isLoading ? 'Logging in...' : 'Log in'),
-                    ),
-                    const SizedBox(height: 18),
-                    Text(
-                      'Create an account',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.grey.shade700),
-                    ),
-                    const SizedBox(height: 8),
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size.fromHeight(48),
-                      ),
-                      onPressed: _isLoading
-                          ? null
-                          : () => _openRegistration('/student/register'),
-                      icon: const Icon(Icons.school_outlined),
-                      label: const Text('Create student account'),
-                    ),
-                    const SizedBox(height: 8),
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size.fromHeight(48),
-                      ),
-                      onPressed: _isLoading
-                          ? null
-                          : () => _openRegistration('/parent/register'),
-                      icon: const Icon(Icons.family_restroom_outlined),
-                      label: const Text('Create parent account'),
                     ),
                     const SizedBox(height: 12),
                     TextButton.icon(

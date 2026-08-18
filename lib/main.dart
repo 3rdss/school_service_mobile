@@ -9,6 +9,7 @@ import 'src/features/auth/login_screen.dart';
 import 'src/features/home/role_home_screen.dart';
 import 'src/features/notifications/mobile_notifications_screen.dart';
 import 'src/features/privacy/mobile_privacy_acceptance_screen.dart';
+import 'src/services/api_client.dart';
 import 'src/services/auth_session.dart';
 import 'src/services/mobile_fcm_service.dart';
 
@@ -87,6 +88,8 @@ class _AuthGateState extends State<AuthGate> {
   late final MobileFcmService _mobileFcmService;
   AuthSessionData? _session;
   bool _isLoading = true;
+  bool _isEndingInvalidSession = false;
+  String? _loginMessage;
 
   @override
   void initState() {
@@ -95,11 +98,15 @@ class _AuthGateState extends State<AuthGate> {
     _mobileFcmService = MobileFcmService(
       onNotificationTap: _handleNotificationTap,
     );
+    ApiClient.onSessionInvalidated = _handleSessionInvalidated;
     _restoreSession();
   }
 
   @override
   void dispose() {
+    if (ApiClient.onSessionInvalidated == _handleSessionInvalidated) {
+      ApiClient.onSessionInvalidated = null;
+    }
     _mobileFcmService.dispose();
     super.dispose();
   }
@@ -162,7 +169,37 @@ class _AuthGateState extends State<AuthGate> {
       await _authSession.logout(token);
     }
 
-    setState(() => _session = null);
+    setState(() {
+      _session = null;
+      _loginMessage = null;
+    });
+  }
+
+  void _handleSessionInvalidated(String message) {
+    final role = _session?.role;
+    if (!shouldAutomaticallyEndInvalidSession(role) ||
+        _isEndingInvalidSession) {
+      return;
+    }
+
+    unawaited(_endInvalidSession(message));
+  }
+
+  Future<void> _endInvalidSession(String message) async {
+    _isEndingInvalidSession = true;
+    await _mobileFcmService.deactivateLocally();
+    await _authSession.clear();
+
+    if (mounted) {
+      setState(() {
+        _session = null;
+        _loginMessage = message.toLowerCase().contains('inactive')
+            ? 'Your account has been deactivated. Please contact your administrator.'
+            : 'Your session has ended. Please log in again.';
+      });
+    }
+
+    _isEndingInvalidSession = false;
   }
 
   void _handleNotificationTap(Map<String, dynamic> data) {
@@ -206,8 +243,12 @@ class _AuthGateState extends State<AuthGate> {
 
     return LoginScreen(
       authSession: _authSession,
+      initialMessage: _loginMessage,
       onLoggedIn: (session) {
-        setState(() => _session = session);
+        setState(() {
+          _session = session;
+          _loginMessage = null;
+        });
         if (session.hasAcceptedCurrentPrivacyTerms) {
           unawaited(_mobileFcmService.activate(session));
         }
@@ -223,4 +264,8 @@ bool get _supportsNativeFcm {
 
   return defaultTargetPlatform == TargetPlatform.android ||
       defaultTargetPlatform == TargetPlatform.iOS;
+}
+
+bool shouldAutomaticallyEndInvalidSession(String? role) {
+  return role == 'student' || role == 'parent';
 }

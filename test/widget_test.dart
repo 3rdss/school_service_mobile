@@ -9,6 +9,14 @@ import 'package:school_service_mobile/src/services/credential_storage.dart';
 import 'package:school_service_mobile/src/widgets/privacy_agreement_action.dart';
 
 void main() {
+  test('automatic invalid-session logout is limited to student and parent', () {
+    expect(shouldAutomaticallyEndInvalidSession('student'), isTrue);
+    expect(shouldAutomaticallyEndInvalidSession('parent'), isTrue);
+    expect(shouldAutomaticallyEndInvalidSession('driver'), isFalse);
+    expect(shouldAutomaticallyEndInvalidSession('admin'), isFalse);
+    expect(shouldAutomaticallyEndInvalidSession('super_admin'), isFalse);
+  });
+
   testWidgets('renders the school service login screen', (tester) async {
     SharedPreferences.setMockInitialValues({});
 
@@ -24,6 +32,9 @@ void main() {
     expect(find.byType(TextFormField), findsNWidgets(2));
     expect(find.text('Log in'), findsOneWidget);
     expect(find.text('Privacy Notice & User Agreement'), findsOneWidget);
+    expect(find.text('Create an account'), findsNothing);
+    expect(find.text('Create student account'), findsNothing);
+    expect(find.text('Create parent account'), findsNothing);
   });
 
   testWidgets('privacy menu keeps logout available', (tester) async {
