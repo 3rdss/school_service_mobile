@@ -15,6 +15,16 @@ val keyProperties =
         }
     }
 
+val mapsProperties =
+    Properties().apply {
+        val mapsPropertiesFile = rootProject.file("maps.properties")
+        if (mapsPropertiesFile.exists()) {
+            mapsPropertiesFile.inputStream().use(::load)
+        }
+    }
+
+val googleMapsApiKey = mapsProperties.getProperty("GOOGLE_MAPS_API_KEY") ?: ""
+
 android {
     namespace = "ph.schoolservicemonitoring.app"
     compileSdk = flutter.compileSdkVersion
@@ -38,8 +48,10 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        manifestPlaceholders["GOOGLE_MAPS_API_KEY"] =
-            project.findProperty("GOOGLE_MAPS_API_KEY") ?: ""
+        check(googleMapsApiKey.isNotBlank()) {
+            "android/maps.properties must define GOOGLE_MAPS_API_KEY."
+        }
+        manifestPlaceholders["GOOGLE_MAPS_API_KEY"] = googleMapsApiKey
     }
 
     signingConfigs {

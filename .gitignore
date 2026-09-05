@@ -43,3 +43,16 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Local Android/Firebase credentials and environment-specific client config
+/android/key.properties
+/android/maps.properties
+/android/local.properties
+/android/app/google-services.json
+*.jks
+*.keystore
+
+# Release binaries belong in protected release storage, not source control
+/artifacts/
+*.apk
+*.aab
