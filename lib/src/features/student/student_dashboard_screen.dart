@@ -678,7 +678,11 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Student Dashboard'),
+        title: Text(
+          MediaQuery.sizeOf(context).width < 420
+              ? 'Student'
+              : 'Student Dashboard',
+        ),
         actions: [
           IconButton(
             tooltip: 'Refresh',
@@ -838,6 +842,8 @@ class StudentDashboardData {
   const StudentDashboardData({
     required this.student,
     required this.canUseActions,
+    required this.canSubmitWaitingActions,
+    required this.waitingActionsMessage,
     required this.approvalStatus,
     required this.currentStatus,
     required this.statusMessage,
@@ -854,6 +860,8 @@ class StudentDashboardData {
 
   final StudentSummary student;
   final bool canUseActions;
+  final bool canSubmitWaitingActions;
+  final String waitingActionsMessage;
   final String approvalStatus;
   final String currentStatus;
   final String statusMessage;
@@ -873,6 +881,8 @@ class StudentDashboardData {
     return StudentDashboardData(
       student: StudentSummary.fromJson(_asMap(json['student'])),
       canUseActions: dashboard['can_use_actions'] == true,
+      canSubmitWaitingActions: dashboard['can_submit_waiting_actions'] != false,
+      waitingActionsMessage: _string(dashboard['waiting_actions_message']),
       approvalStatus: _string(dashboard['approval_status'], 'unknown'),
       currentStatus: _string(dashboard['current_status'], 'Unknown'),
       statusMessage: _string(dashboard['status_message']),
@@ -916,6 +926,8 @@ class StudentDashboardData {
         isApproved: status.studentIsApproved,
       ),
       canUseActions: status.canUseActions,
+      canSubmitWaitingActions: status.canSubmitWaitingActions,
+      waitingActionsMessage: status.waitingActionsMessage,
       approvalStatus: status.approvalStatus,
       currentStatus: status.currentStatus,
       statusMessage: status.statusMessage,
@@ -1188,6 +1200,8 @@ class WaitingStatusData {
     required this.approvalStatus,
     required this.studentIsApproved,
     required this.canUseActions,
+    required this.canSubmitWaitingActions,
+    required this.waitingActionsMessage,
     required this.currentStatus,
     required this.statusMessage,
     required this.activeWaitingState,
@@ -1197,6 +1211,8 @@ class WaitingStatusData {
   final String approvalStatus;
   final bool studentIsApproved;
   final bool canUseActions;
+  final bool canSubmitWaitingActions;
+  final String waitingActionsMessage;
   final String currentStatus;
   final String statusMessage;
   final WaitingStateSummary? activeWaitingState;
@@ -1210,6 +1226,8 @@ class WaitingStatusData {
       approvalStatus: _string(student['approval_status'], 'unknown'),
       studentIsApproved: student['is_approved'] == true,
       canUseActions: status['can_use_actions'] == true,
+      canSubmitWaitingActions: status['can_submit_waiting_actions'] != false,
+      waitingActionsMessage: _string(status['waiting_actions_message']),
       currentStatus: _string(status['current_status'], 'Unknown'),
       statusMessage: _string(status['status_message']),
       activeWaitingState: _optionalMap(
@@ -1598,6 +1616,7 @@ class _StudentActionCard extends StatelessWidget {
       }
     }
     final actionBlockedByTrip = waitingActionNotice != null;
+    final actionBlockedByBoarding = !dashboard.canSubmitWaitingActions;
 
     return _SectionCard(
       title: "Today's Ride",
@@ -1696,6 +1715,14 @@ class _StudentActionCard extends StatelessWidget {
                   _StudentWarningNotice(message: waitingActionNotice!),
                   const SizedBox(height: 12),
                 ],
+                if (actionBlockedByBoarding) ...[
+                  _StudentWarningNotice(
+                    message: dashboard.waitingActionsMessage.isNotEmpty
+                        ? dashboard.waitingActionsMessage
+                        : 'You have already boarded the active trip. Wait Request and I\'m Here will be available again after the trip ends.',
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 _ActionButton(
                   icon: Icons.place_outlined,
                   label: "I'm at the Pick-up Point",
@@ -1703,6 +1730,7 @@ class _StudentActionCard extends StatelessWidget {
                   isLoading: submittingActionType == 'im_here',
                   isDisabled:
                       actionBlockedByTrip ||
+                      actionBlockedByBoarding ||
                       submittingActionType != null ||
                       isClearingWaitingState,
                   onPressed: onSubmitAction,
@@ -1715,11 +1743,13 @@ class _StudentActionCard extends StatelessWidget {
                   isLoading: submittingActionType == 'wait_request',
                   isDisabled:
                       actionBlockedByTrip ||
+                      actionBlockedByBoarding ||
                       submittingActionType != null ||
                       isClearingWaitingState,
                   onPressed: onSubmitAction,
                 ),
                 if (!actionBlockedByTrip &&
+                    !actionBlockedByBoarding &&
                     manualFallbackActionType != null) ...[
                   const SizedBox(height: 14),
                   _ManualFallbackPicker(
@@ -2020,17 +2050,12 @@ class _ScheduleItem extends StatelessWidget {
                 ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  _InfoChip(icon: Icons.access_time, label: timeLabel),
-                  _InfoChip(
-                    icon: Icons.swap_vert,
-                    label: schedule.tripDirectionLabel,
-                  ),
-                ],
+              Align(
+                alignment: Alignment.centerLeft,
+                child: _InfoChip(icon: Icons.access_time, label: timeLabel),
               ),
+              const SizedBox(height: 6),
+              _ScheduleDirectionLabel(label: schedule.tripDirectionLabel),
               if (schedule.routeName.isNotEmpty &&
                   schedule.routeName != 'No route assigned') ...[
                 const SizedBox(height: 8),
@@ -2082,6 +2107,33 @@ class _InfoChip extends StatelessWidget {
       visualDensity: VisualDensity.compact,
       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
       padding: EdgeInsets.zero,
+    );
+  }
+}
+
+class _ScheduleDirectionLabel extends StatelessWidget {
+  const _ScheduleDirectionLabel({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(Icons.swap_vert, size: 16),
+            const SizedBox(width: 8),
+            Expanded(child: Text(label)),
+          ],
+        ),
+      ),
     );
   }
 }

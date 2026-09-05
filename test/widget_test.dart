@@ -4,11 +4,34 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:school_service_mobile/main.dart';
 import 'package:school_service_mobile/src/features/privacy/mobile_privacy_acceptance_screen.dart';
+import 'package:school_service_mobile/src/features/student/student_qr_screen.dart';
 import 'package:school_service_mobile/src/services/auth_session.dart';
 import 'package:school_service_mobile/src/services/credential_storage.dart';
 import 'package:school_service_mobile/src/widgets/privacy_agreement_action.dart';
 
 void main() {
+  test('reusable-only QR responses keep QR generation available', () {
+    final data = StudentQrData.fromJson({
+      'message': 'Reusable QR replaced.',
+      'student': {
+        'full_name': 'Test Student',
+        'student_id_number': '123456789',
+        'approval_status': 'approved',
+        'is_approved': true,
+      },
+      'active_qr_token': null,
+      'reusable_qr_credential': {
+        'id': 1,
+        'token': List.filled(64, 'a').join(),
+        'is_active': true,
+        'generated_at': '2026-09-04T12:00:00+08:00',
+      },
+    });
+
+    expect(data.canGenerate, isTrue);
+    expect(data.reusableQrCredential?.isActive, isTrue);
+  });
+
   test('automatic invalid-session logout is limited to student and parent', () {
     expect(shouldAutomaticallyEndInvalidSession('student'), isTrue);
     expect(shouldAutomaticallyEndInvalidSession('parent'), isTrue);
@@ -35,6 +58,28 @@ void main() {
     expect(find.text('Create an account'), findsNothing);
     expect(find.text('Create student account'), findsNothing);
     expect(find.text('Create parent account'), findsNothing);
+  });
+
+  testWidgets('rejects a malformed email before login submission', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+
+    await tester.pumpWidget(
+      SchoolServiceApp(
+        authSession: AuthSession(credentialStorage: EmptyCredentialStorage()),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.at(0), 'reviewer@@gmail.com');
+    await tester.enterText(fields.at(1), 'test-password');
+    await tester.tap(find.widgetWithText(FilledButton, 'Log in'));
+    await tester.pump();
+
+    expect(find.text('Enter a valid email address.'), findsOneWidget);
   });
 
   testWidgets('privacy menu keeps logout available', (tester) async {

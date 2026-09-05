@@ -2653,6 +2653,8 @@ class LiveBusSnapshot {
           json['operational_status'],
           _string(json['trip_status'], 'available'),
         ),
+        tripDirection: tripDirectionValue,
+        statusContext: _string(json['operational_status_context']),
       ),
       driverName: _string(
         json['driver_name'],
@@ -2687,7 +2689,7 @@ class _OperationalStatusPanel extends StatelessWidget {
     final color = switch (normalized) {
       'available' => Colors.green,
       'on the way' => Colors.blue,
-      'arrived' => Colors.amber.shade800,
+      'at pickup' || 'at school' => Colors.amber.shade800,
       'departed' => Colors.deepPurple,
       'ended' => Colors.grey.shade800,
       _ => Colors.blueGrey,
@@ -2733,10 +2735,18 @@ class _OperationalStatusPanel extends StatelessWidget {
   }
 }
 
-String _operationalStatusLabel(String rawStatus) {
+String _operationalStatusLabel(
+  String rawStatus, {
+  required String tripDirection,
+  required String statusContext,
+}) {
   return switch (rawStatus.trim().toLowerCase()) {
     'active' || 'on_the_way' => 'On the Way',
-    'arrived' => 'Arrived',
+    'arrived' =>
+      tripDirection.trim().toLowerCase() == 'return' ||
+              statusContext.trim().toLowerCase() == 'school'
+          ? 'At School'
+          : 'At Pickup',
     'departed' => 'Departed',
     'ended' => 'Ended',
     'available' => 'Available',

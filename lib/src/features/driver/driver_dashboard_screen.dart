@@ -1628,7 +1628,7 @@ class DriverBoardingLog {
       studentName: _string(student['full_name'], 'Student'),
       studentIdNumber: _string(student['student_id_number']),
       boardingStatus: _label(_string(json['boarding_status'], 'boarded')),
-      scanSource: _label(_string(json['scan_source'], 'manual')),
+      scanSource: _scanSourceLabel(_string(json['scan_source'], 'manual')),
       boardedAt: _string(
         json['boarded_at_label'],
         _dateLabel(json['boarded_at']),
@@ -3985,9 +3985,10 @@ class _NonQrFallbackBoardingDialogState
   Future<void> _previewStudent() async {
     final studentIdNumber = _studentIdController.text.trim();
 
-    if (!RegExp(r'^\d{9}$').hasMatch(studentIdNumber)) {
+    if (!RegExp(r'^20\d{7,8}$').hasMatch(studentIdNumber)) {
       setState(() {
-        _errorMessage = 'Student ID number must be exactly 9 digits.';
+        _errorMessage =
+            'Student ID number must start with 20 and contain 9 or 10 digits.';
       });
       return;
     }
@@ -4164,7 +4165,7 @@ class _NonQrReviewCard extends StatelessWidget {
               controller: studentIdController,
               enabled: currentPreview == null && !isBusy,
               keyboardType: TextInputType.number,
-              maxLength: 9,
+              maxLength: 10,
               decoration: const InputDecoration(
                 labelText: 'Student ID Number',
                 helperText: 'Use only when the student QR cannot be scanned.',
@@ -5442,6 +5443,17 @@ String _label(String value) {
       .where((part) => part.isNotEmpty)
       .map((part) => part[0].toUpperCase() + part.substring(1).toLowerCase())
       .join(' ');
+}
+
+String _scanSourceLabel(String value) {
+  final normalized = value.trim().toLowerCase().replaceAll('_', ' ');
+  if (normalized == 'qr reusable' || normalized == 'reusable qr') {
+    return 'Reusable QR';
+  }
+  if (normalized == 'qr') {
+    return 'QR';
+  }
+  return _label(value);
 }
 
 String _dateLabel(Object? value) {

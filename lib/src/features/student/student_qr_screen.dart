@@ -25,6 +25,8 @@ class _StudentQrScreenState extends State<StudentQrScreen> {
   String? _errorMessage;
   bool _isLoading = true;
   bool _isRefreshing = false;
+  bool _isSavingReusable = false;
+  bool _showReusableQr = false;
   Timer? _countdownTimer;
 
   @override
@@ -143,6 +145,103 @@ class _StudentQrScreenState extends State<StudentQrScreen> {
     }
   }
 
+  Future<void> _saveReusableQr({required bool replace}) async {
+    if (_isSavingReusable) {
+      return;
+    }
+
+    if (replace) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Replace reusable QR?'),
+          content: const Text(
+            'The previous reusable QR will stop working immediately.',
+          ),
+          actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+          actions: [
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('Cancel'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    child: const Text('Replace'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+
+      if (confirmed != true || !mounted) {
+        return;
+      }
+    }
+
+    setState(() {
+      _isSavingReusable = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final response = await widget.apiClient.post(
+        replace
+            ? '/student/qr-token/reusable/replace'
+            : '/student/qr-token/reusable',
+        token: widget.session.token,
+      );
+
+      if (!response.isOk) {
+        throw StudentQrException(response.message);
+      }
+
+      if (!mounted) {
+        return;
+      }
+
+      var updatedData = StudentQrData.fromJson(response.body);
+      final returnedCredential = updatedData.reusableQrCredential;
+      if (returnedCredential == null ||
+          returnedCredential.token.isEmpty ||
+          !returnedCredential.isActive) {
+        updatedData = await _fetchQrToken();
+      }
+
+      if (!mounted) {
+        return;
+      }
+
+      setState(() {
+        _qrData = updatedData;
+        _showReusableQr = true;
+      });
+      _showMessage(response.message);
+    } on StudentQrException catch (exception) {
+      if (mounted) {
+        setState(() => _errorMessage = exception.message);
+        _showMessage(exception.message);
+      }
+    } catch (_) {
+      const message = 'Unable to save your reusable QR right now.';
+      if (mounted) {
+        setState(() => _errorMessage = message);
+        _showMessage(message);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isSavingReusable = false);
+      }
+    }
+  }
+
   void _showMessage(String message) {
     if (!mounted) {
       return;
@@ -189,12 +288,6 @@ class _StudentQrScreenState extends State<StudentQrScreen> {
                     const SizedBox(height: 16),
                     if (data == null)
                       _QrErrorState(onRetry: _loadQrToken)
-                    else if (data.activeQrToken != null)
-                      _ActiveQrCard(
-                        token: data.activeQrToken!,
-                        isRefreshing: _isRefreshing,
-                        onRefresh: _refreshQrToken,
-                      )
                     else if (!data.canGenerate)
                       _QrMessageCard(
                         icon: Icons.info_outline,
@@ -203,11 +296,66 @@ class _StudentQrScreenState extends State<StudentQrScreen> {
                             : data.message,
                         color: Colors.orange,
                       )
-                    else if (data.activeQrToken == null)
-                      _QrEmptyState(
-                        isRefreshing: _isRefreshing,
-                        onGenerate: _refreshQrToken,
+                    else ...[
+                      _QrModeSelector(
+                        showReusable: _showReusableQr,
+                        onChanged: (value) {
+                          setState(() => _showReusableQr = value);
+                        },
                       ),
+                      const SizedBox(height: 16),
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 220),
+                        switchInCurve: Curves.easeOut,
+                        switchOutCurve: Curves.easeIn,
+                        child: _showReusableQr
+                            ? Column(
+                                key: const ValueKey('reusable-qr-panel'),
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  _QrSectionTitle(
+                                    title: 'Reusable QR',
+                                    badge: 'Connectivity Backup',
+                                    description:
+                                        'Keep this QR for future trips. It can board you only once per active trip.',
+                                  ),
+                                  const SizedBox(height: 10),
+                                  _ReusableQrCard(
+                                    credential: data.reusableQrCredential,
+                                    isSaving: _isSavingReusable,
+                                    onGenerate: () =>
+                                        _saveReusableQr(replace: false),
+                                    onReplace: () =>
+                                        _saveReusableQr(replace: true),
+                                  ),
+                                ],
+                              )
+                            : Column(
+                                key: const ValueKey('dynamic-qr-panel'),
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  _QrSectionTitle(
+                                    title: 'Dynamic QR',
+                                    badge: 'Recommended',
+                                    description:
+                                        'Generated for one boarding attempt and expires in 2 minutes.',
+                                  ),
+                                  const SizedBox(height: 10),
+                                  if (data.activeQrToken != null)
+                                    _ActiveQrCard(
+                                      token: data.activeQrToken!,
+                                      isRefreshing: _isRefreshing,
+                                      onRefresh: _refreshQrToken,
+                                    )
+                                  else
+                                    _QrEmptyState(
+                                      isRefreshing: _isRefreshing,
+                                      onGenerate: _refreshQrToken,
+                                    ),
+                                ],
+                              ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -222,24 +370,57 @@ class StudentQrData {
     required this.message,
     required this.student,
     required this.activeQrToken,
+    required this.reusableQrCredential,
   });
 
   final bool canGenerate;
   final String message;
   final StudentQrSummary student;
   final StudentQrToken? activeQrToken;
+  final StudentReusableQrCredential? reusableQrCredential;
 
   factory StudentQrData.fromJson(Map<String, dynamic> json) {
     final activeQrToken = _optionalMap(
       json['active_qr_token'],
       StudentQrToken.fromJson,
     );
+    final reusableQrCredential = _optionalMap(
+      json['reusable_qr_credential'],
+      StudentReusableQrCredential.fromJson,
+    );
 
     return StudentQrData(
-      canGenerate: json['can_generate'] == true || activeQrToken != null,
+      canGenerate:
+          json['can_generate'] == true ||
+          activeQrToken != null ||
+          reusableQrCredential != null,
       message: _string(json['message']),
       student: StudentQrSummary.fromJson(_asMap(json['student'])),
       activeQrToken: activeQrToken,
+      reusableQrCredential: reusableQrCredential,
+    );
+  }
+}
+
+class StudentReusableQrCredential {
+  const StudentReusableQrCredential({
+    required this.id,
+    required this.token,
+    required this.isActive,
+    required this.generatedAt,
+  });
+
+  final int id;
+  final String token;
+  final bool isActive;
+  final DateTime? generatedAt;
+
+  factory StudentReusableQrCredential.fromJson(Map<String, dynamic> json) {
+    return StudentReusableQrCredential(
+      id: _int(json['id']),
+      token: _string(json['token']),
+      isActive: json['is_active'] == true,
+      generatedAt: DateTime.tryParse(_string(json['generated_at'])),
     );
   }
 }
@@ -467,6 +648,176 @@ class _QrEmptyState extends StatelessWidget {
               )
             : const Icon(Icons.refresh),
         label: Text(isRefreshing ? 'Generating...' : 'Generate QR Token'),
+      ),
+    );
+  }
+}
+
+class _QrSectionTitle extends StatelessWidget {
+  const _QrSectionTitle({
+    required this.title,
+    required this.badge,
+    required this.description,
+  });
+
+  final String title;
+  final String badge;
+  final String description;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              title,
+              style: Theme.of(
+                context,
+              ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
+            ),
+            Chip(label: Text(badge), visualDensity: VisualDensity.compact),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(description, style: TextStyle(color: Colors.grey.shade700)),
+      ],
+    );
+  }
+}
+
+class _QrModeSelector extends StatelessWidget {
+  const _QrModeSelector({required this.showReusable, required this.onChanged});
+
+  final bool showReusable;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: double.infinity,
+      child: SegmentedButton<bool>(
+        segments: const [
+          ButtonSegment<bool>(
+            value: false,
+            icon: Icon(Icons.timer_outlined),
+            label: Text('Dynamic'),
+          ),
+          ButtonSegment<bool>(
+            value: true,
+            icon: Icon(Icons.qr_code_2),
+            label: Text('Reusable'),
+          ),
+        ],
+        selected: {showReusable},
+        showSelectedIcon: false,
+        style: ButtonStyle(
+          backgroundColor: WidgetStateProperty.resolveWith((states) {
+            return states.contains(WidgetState.selected)
+                ? Colors.green.shade100
+                : Colors.white;
+          }),
+          foregroundColor: WidgetStateProperty.resolveWith((states) {
+            return states.contains(WidgetState.selected)
+                ? Colors.green.shade900
+                : Colors.grey.shade800;
+          }),
+          textStyle: WidgetStateProperty.resolveWith((states) {
+            return TextStyle(
+              fontWeight: states.contains(WidgetState.selected)
+                  ? FontWeight.w800
+                  : FontWeight.w600,
+            );
+          }),
+        ),
+        onSelectionChanged: (selection) => onChanged(selection.first),
+      ),
+    );
+  }
+}
+
+class _ReusableQrCard extends StatelessWidget {
+  const _ReusableQrCard({
+    required this.credential,
+    required this.isSaving,
+    required this.onGenerate,
+    required this.onReplace,
+  });
+
+  final StudentReusableQrCredential? credential;
+  final bool isSaving;
+  final VoidCallback onGenerate;
+  final VoidCallback onReplace;
+
+  @override
+  Widget build(BuildContext context) {
+    final currentCredential = credential;
+
+    if (currentCredential == null) {
+      return _QrMessageCard(
+        icon: Icons.qr_code_2,
+        message:
+            'Generate this once, then save, screenshot, or print it for times when your phone has no mobile data.',
+        color: Colors.orange,
+        action: OutlinedButton.icon(
+          onPressed: isSaving ? null : onGenerate,
+          icon: isSaving
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.qr_code_2),
+          label: Text(isSaving ? 'Generating...' : 'Generate Reusable QR'),
+        ),
+      );
+    }
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.grey.shade200),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: QrImageView(
+                  data: currentCredential.token,
+                  version: QrVersions.auto,
+                  size: 230,
+                  backgroundColor: Colors.white,
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'The Driver still verifies your account, barangay, active trip, and existing boarding record.',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 14),
+            OutlinedButton.icon(
+              onPressed: isSaving ? null : onReplace,
+              icon: isSaving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.sync_lock),
+              label: Text(isSaving ? 'Replacing...' : 'Replace Reusable QR'),
+            ),
+          ],
+        ),
       ),
     );
   }

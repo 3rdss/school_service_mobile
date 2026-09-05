@@ -926,8 +926,8 @@ class _BoardingDetailRows extends StatelessWidget {
         const SizedBox(height: 4),
         Text(
           details.boardingLogId == null
-              ? 'Source: ${_label(details.scanSource)}'
-              : 'Record #${details.boardingLogId} - Source: ${_label(details.scanSource)}',
+              ? 'Source: ${_scanSourceLabel(details.scanSource)}'
+              : 'Record #${details.boardingLogId} - Source: ${_scanSourceLabel(details.scanSource)}',
           style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
         ),
       ],
@@ -1051,6 +1051,17 @@ String _label(String value) {
       .where((part) => part.isNotEmpty)
       .map((part) => part[0].toUpperCase() + part.substring(1).toLowerCase())
       .join(' ');
+}
+
+String _scanSourceLabel(String value) {
+  final normalized = value.trim().toLowerCase().replaceAll('_', ' ');
+  if (normalized == 'qr reusable' || normalized == 'reusable qr') {
+    return 'Reusable QR';
+  }
+  if (normalized == 'qr') {
+    return 'QR';
+  }
+  return _label(value);
 }
 
 String _scannerErrorMessage(MobileScannerException exception) {

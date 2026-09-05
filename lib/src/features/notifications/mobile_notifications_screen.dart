@@ -319,18 +319,14 @@ class _NotificationCard extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      Text(
-                        notification.createdAtLabel,
-                        textAlign: TextAlign.end,
-                        style: TextStyle(
-                          color: Colors.grey.shade700,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
                       IconButton(
                         tooltip: 'Remove from inbox',
                         onPressed: isDismissing ? null : onDismiss,
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(
+                          minWidth: 40,
+                          minHeight: 40,
+                        ),
                         icon: isDismissing
                             ? const SizedBox(
                                 width: 18,
@@ -342,6 +338,14 @@ class _NotificationCard extends StatelessWidget {
                             : const Icon(Icons.close),
                       ),
                     ],
+                  ),
+                  Text(
+                    notification.createdAtLabel,
+                    style: TextStyle(
+                      color: Colors.grey.shade700,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                   const SizedBox(height: 6),
                   Text(
