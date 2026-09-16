@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -33,6 +34,25 @@ void main() {
       expect(invalidationMessage, 'Unauthenticated.');
     },
   );
+
+  test('fails a stalled request with an explicit timeout message', () async {
+    final client = ApiClient(
+      baseUrl: 'https://example.test/api/mobile',
+      requestTimeout: const Duration(milliseconds: 10),
+      client: MockClient((_) => Completer<http.Response>().future),
+    );
+
+    await expectLater(
+      client.post('/driver/location/update'),
+      throwsA(
+        isA<ApiClientException>().having(
+          (exception) => exception.message,
+          'message',
+          contains('too long to respond'),
+        ),
+      ),
+    );
+  });
 
   test('reports the explicit inactive-account response', () async {
     String? invalidationMessage;

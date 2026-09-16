@@ -58,11 +58,14 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   int? _lastArrivedPickupPointId;
   String? _liveOperationalStatus;
   int _pickupInfoWindowRequestId = 0;
+  bool _returnDestinationReminderShown = false;
   final Set<int> _actionIds = <int>{};
   final Set<int> _departedReturnTripIds = <int>{};
   final Set<int> _shownArrivedPickupPointIds = <int>{};
   Timer? _snapshotTimer;
   StreamSubscription<Position>? _locationSubscription;
+  Timer? _locationRestartTimer;
+  int _locationRestartAttempts = 0;
   DateTime? _lastLocationSentAt;
 
   @override
@@ -78,6 +81,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   @override
   void dispose() {
     _snapshotTimer?.cancel();
+    _locationRestartTimer?.cancel();
     _stopLocationLoop();
     super.dispose();
   }
@@ -257,6 +261,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       setState(() {
         _dashboard = refreshed;
         _liveOperationalStatus = null;
+        _returnDestinationReminderShown = false;
       });
       _syncLocationLoopWithTrip();
       unawaited(_autoEnableLocationAfterTripStart());
@@ -302,6 +307,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       setState(() {
         _dashboard = refreshed;
         _liveOperationalStatus = null;
+        _returnDestinationReminderShown = false;
       });
       _syncLocationLoopWithTrip();
     } on DriverDashboardException catch (exception) {
@@ -692,6 +698,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     if (_activeMapTripId != activeTripId) {
       _activeMapTripId = activeTripId;
       _lastDriverPosition = null;
+      _returnDestinationReminderShown = false;
       _shownArrivedPickupPointIds.clear();
     }
 
@@ -711,6 +718,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     if (_locationSubscription != null) {
       return;
     }
+
+    _locationRestartTimer?.cancel();
+    _locationRestartTimer = null;
 
     final locationSettings = defaultTargetPlatform == TargetPlatform.android
         ? AndroidSettings(
@@ -737,6 +747,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   }
 
   void _stopLocationLoop() {
+    _locationRestartTimer?.cancel();
+    _locationRestartTimer = null;
+    _locationRestartAttempts = 0;
     final subscription = _locationSubscription;
     _locationSubscription = null;
     _lastLocationSentAt = null;
@@ -746,6 +759,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   }
 
   void _handleLocationPosition(Position position) {
+    _locationRestartAttempts = 0;
     final now = DateTime.now();
     final lastSentAt = _lastLocationSentAt;
     if (lastSentAt != null &&
@@ -765,7 +779,44 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     setState(() {
       _locationState = DriverLocationState.failed;
       _locationMessage =
-          'Location tracking was interrupted. Check GPS permission and reopen the app to retry.';
+          'Location tracking was interrupted. Checking GPS and retrying automatically.';
+    });
+
+    final subscription = _locationSubscription;
+    _locationSubscription = null;
+    if (subscription != null) {
+      unawaited(subscription.cancel());
+    }
+    _scheduleLocationStreamRestart();
+  }
+
+  void _scheduleLocationStreamRestart() {
+    if (!mounted ||
+        !_locationUpdatesEnabled ||
+        _dashboard?.activeTrip == null) {
+      return;
+    }
+
+    _locationRestartTimer?.cancel();
+    final delaySeconds = math.min(
+      30,
+      2 << math.min(_locationRestartAttempts, 4),
+    );
+    _locationRestartAttempts += 1;
+    _locationRestartTimer = Timer(Duration(seconds: delaySeconds), () async {
+      _locationRestartTimer = null;
+      if (!mounted ||
+          !_locationUpdatesEnabled ||
+          _dashboard?.activeTrip == null) {
+        return;
+      }
+
+      final ready = await _ensureLocationPermission();
+      if (!ready || !mounted) {
+        return;
+      }
+
+      _startLocationLoop();
     });
   }
 
@@ -857,6 +908,8 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         }
       });
 
+      _showReturnDestinationReminderIfNeeded(position);
+
       if (shouldShowArrivedMessage) {
         _showMessage(
           'Arrived at ${_pickupPointNameById(arrivedPickupPointId)}.',
@@ -895,6 +948,32 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     }
 
     return 'pickup point';
+  }
+
+  void _showReturnDestinationReminderIfNeeded(Position position) {
+    final dashboard = _dashboard;
+    final destination = dashboard?.assignedBus?.routeStartLatLng;
+    if (_returnDestinationReminderShown ||
+        dashboard?.activeTrip?.tripDirectionValue != 'return' ||
+        destination == null ||
+        position.accuracy > 100) {
+      return;
+    }
+
+    final distanceMeters = Geolocator.distanceBetween(
+      position.latitude,
+      position.longitude,
+      destination.latitude,
+      destination.longitude,
+    );
+    if (distanceMeters > 100) {
+      return;
+    }
+
+    _returnDestinationReminderShown = true;
+    _showMessage(
+      'Return destination reached. If service is complete and the bus is safely stopped, end the trip manually.',
+    );
   }
 
   void _openNotificationsScreen() {
@@ -2263,6 +2342,14 @@ class _LocationStatusCard extends StatelessWidget {
                           'Required for student/parent live map updates and pickup arrival alerts.',
                           style: TextStyle(color: Colors.grey.shade700),
                         ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Keep the ongoing “Trip tracking active” notification visible. Battery Saver, revoked GPS permission, or Force Stop can interrupt tracking.',
+                          style: TextStyle(
+                            color: Colors.grey.shade700,
+                            fontSize: 12,
+                          ),
+                        ),
                       ],
                     ],
                   ),
@@ -2289,7 +2376,17 @@ class _LocationStatusCard extends StatelessWidget {
             ],
             if (lastUpdatedAt != null) ...[
               const SizedBox(height: 12),
-              _InfoRow(label: 'Last Update', value: _timeLabel(lastUpdatedAt!)),
+              _InfoRow(
+                label: 'Last successful server update',
+                value: _timeLabel(lastUpdatedAt!),
+              ),
+            ],
+            if (driverPosition != null) ...[
+              const SizedBox(height: 4),
+              _InfoRow(
+                label: 'GPS accuracy',
+                value: '${driverPosition!.accuracy.toStringAsFixed(2)} m',
+              ),
             ],
             if (hasActiveTrip &&
                 state != DriverLocationState.active &&

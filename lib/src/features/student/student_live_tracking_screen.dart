@@ -671,6 +671,23 @@ class _LiveBusDocumentView extends StatefulWidget {
 
 class _LiveBusDocumentViewState extends State<_LiveBusDocumentView> {
   LiveBusSnapshot? _lastData;
+  Timer? _freshnessTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _freshnessTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (mounted && _lastData != null) {
+        setState(() {});
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _freshnessTimer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -792,6 +809,25 @@ class _LiveBusCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final freshness = data.freshness;
+    final freshnessColor = switch (freshness) {
+      LocationFreshness.fresh => Colors.green,
+      LocationFreshness.delayed => Colors.blue,
+      LocationFreshness.stale => Colors.orange.shade800,
+      LocationFreshness.veryStale => Colors.red,
+      LocationFreshness.unavailable => Colors.blueGrey,
+    };
+    final freshnessMessage = switch (freshness) {
+      LocationFreshness.fresh =>
+        'Live — location updated within the last 20 seconds.',
+      LocationFreshness.delayed =>
+        'Updating slowly — the last location is 20–60 seconds old.',
+      LocationFreshness.stale =>
+        'Last known location — no update for more than 1 minute.',
+      LocationFreshness.veryStale =>
+        'Very stale — no location update for more than 5 minutes. Showing the last known location.',
+      LocationFreshness.unavailable => 'Waiting for a location timestamp.',
+    };
     final visibleSummary = <Widget>[
       _OperationalStatusPanel(status: data.tripStatus),
       const SizedBox(height: 12),
@@ -823,9 +859,11 @@ class _LiveBusCard extends StatelessWidget {
       children: [
         if (!compact) ...[
           _StatusBanner(
-            icon: Icons.check_circle_outline,
-            message: 'Bus location is updating.',
-            color: Colors.green,
+            icon: freshness == LocationFreshness.fresh
+                ? Icons.check_circle_outline
+                : Icons.history_toggle_off_outlined,
+            message: freshnessMessage,
+            color: freshnessColor,
           ),
           const SizedBox(height: 16),
         ],
@@ -1323,6 +1361,7 @@ class _LiveMapPanelState extends State<_LiveMapPanel>
                       markerId: const MarkerId('live_bus'),
                       position: position,
                       zIndexInt: 30,
+                      alpha: data.isStale ? 0.5 : 1,
                       icon:
                           _busMarkerIcon ??
                           BitmapDescriptor.defaultMarkerWithHue(
@@ -1434,7 +1473,7 @@ class _LiveMapPanelState extends State<_LiveMapPanel>
                           ),
                         ],
                       ),
-                      child: const Padding(
+                      child: Padding(
                         padding: EdgeInsets.symmetric(
                           horizontal: 12,
                           vertical: 8,
@@ -1445,12 +1484,18 @@ class _LiveMapPanelState extends State<_LiveMapPanel>
                             Icon(
                               Icons.my_location_outlined,
                               size: 18,
-                              color: Color(0xFF146236),
+                              color: data.isStale
+                                  ? Colors.grey.shade700
+                                  : const Color(0xFF146236),
                             ),
                             SizedBox(width: 6),
                             Text(
-                              'Bus location is updating',
-                              style: TextStyle(fontWeight: FontWeight.w700),
+                              data.isStale
+                                  ? 'Showing last known location'
+                                  : 'Bus location is updating',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ],
                         ),
@@ -2606,6 +2651,7 @@ class LiveBusSnapshot {
     required this.speedKmh,
     required this.speed,
     required this.lastLocationAt,
+    required this.lastLocationTimestamp,
     required this.lastSyncedAt,
     required this.hasLocation,
   });
@@ -2621,8 +2667,13 @@ class LiveBusSnapshot {
   final double? speedKmh;
   final String speed;
   final String lastLocationAt;
+  final DateTime? lastLocationTimestamp;
   final String lastSyncedAt;
   final bool hasLocation;
+  LocationFreshness get freshness => _locationFreshness(lastLocationTimestamp);
+  bool get isStale =>
+      freshness == LocationFreshness.stale ||
+      freshness == LocationFreshness.veryStale;
   LatLng? get latLng {
     final lat = double.tryParse(latitude);
     final lng = double.tryParse(longitude);
@@ -2672,10 +2723,31 @@ class LiveBusSnapshot {
       speedKmh: speedKmh,
       speed: _speedLabel(json['current_speed_kmh']),
       lastLocationAt: _timestampLabel(json['last_location_at']),
+      lastLocationTimestamp: _timestampDateTime(json['last_location_at']),
       lastSyncedAt: _timestampLabel(json['last_synced_at']),
       hasLocation: hasLocation,
     );
   }
+}
+
+enum LocationFreshness { fresh, delayed, stale, veryStale, unavailable }
+
+LocationFreshness _locationFreshness(DateTime? timestamp) {
+  if (timestamp == null) {
+    return LocationFreshness.unavailable;
+  }
+
+  final age = DateTime.now().difference(timestamp);
+  if (age > const Duration(minutes: 5)) {
+    return LocationFreshness.veryStale;
+  }
+  if (age > const Duration(minutes: 1)) {
+    return LocationFreshness.stale;
+  }
+  if (age > const Duration(seconds: 20)) {
+    return LocationFreshness.delayed;
+  }
+  return LocationFreshness.fresh;
 }
 
 class _OperationalStatusPanel extends StatelessWidget {
@@ -2874,6 +2946,17 @@ String _timestampLabel(Object? value) {
   }
 
   return _formatDateTime(parsed);
+}
+
+DateTime? _timestampDateTime(Object? value) {
+  if (value is Timestamp) {
+    return value.toDate();
+  }
+  if (value is DateTime) {
+    return value;
+  }
+
+  return DateTime.tryParse(value?.toString() ?? '');
 }
 
 double? _doubleOrNull(Object? value) {

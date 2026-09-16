@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -22,14 +23,20 @@ class ApiResponse {
 }
 
 class ApiClient {
-  const ApiClient({http.Client? client, String? baseUrl})
+  const ApiClient({
+    http.Client? client,
+    String? baseUrl,
+    Duration requestTimeout = const Duration(seconds: 20),
+  })
     : _client = client,
-      _baseUrl = baseUrl;
+      _baseUrl = baseUrl,
+      _requestTimeout = requestTimeout;
 
   static void Function(String message)? onSessionInvalidated;
 
   final http.Client? _client;
   final String? _baseUrl;
+  final Duration _requestTimeout;
 
   http.Client get _http => _client ?? http.Client();
 
@@ -69,19 +76,15 @@ class ApiClient {
 
     final http.Response response;
     try {
-      response = switch (method) {
-        'GET' => await _http.get(uri, headers: headers),
-        'DELETE' => await _http.delete(
+      response = await (switch (method) {
+        'GET' => _http.get(uri, headers: headers),
+        'DELETE' => _http.delete(
           uri,
           headers: headers,
           body: jsonEncode(body ?? {}),
         ),
-        _ => await _http.post(
-          uri,
-          headers: headers,
-          body: jsonEncode(body ?? {}),
-        ),
-      };
+        _ => _http.post(uri, headers: headers, body: jsonEncode(body ?? {})),
+      }).timeout(_requestTimeout);
     } on SocketException {
       throw ApiClientException(
         'Unable to reach the API server at ${ApiConfig.mobileBaseUrl}.',
@@ -89,6 +92,10 @@ class ApiClient {
     } on http.ClientException catch (exception) {
       throw ApiClientException(
         'Unable to reach the API server at ${ApiConfig.mobileBaseUrl}. ${exception.message}',
+      );
+    } on TimeoutException {
+      throw const ApiClientException(
+        'The server took too long to respond. Please check the connection and try again.',
       );
     }
 
