@@ -82,6 +82,28 @@ void main() {
     expect(find.text('Enter a valid email address.'), findsOneWidget);
   });
 
+  testWidgets('visibly normalizes email when login is submitted', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+
+    await tester.pumpWidget(
+      SchoolServiceApp(
+        authSession: AuthSession(credentialStorage: EmptyCredentialStorage()),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.at(0), '  test@example.invalid  ');
+    await tester.enterText(fields.at(1), 'test-password');
+    await tester.tap(find.widgetWithText(FilledButton, 'Log in'));
+    await tester.pump();
+
+    expect(find.text('test@example.invalid'), findsOneWidget);
+  });
+
   testWidgets('privacy menu keeps logout available', (tester) async {
     var loggedOut = false;
 

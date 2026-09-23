@@ -25,6 +25,7 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
+  final _emailFocusNode = FocusNode();
   final _passwordController = TextEditingController();
 
   bool _isLoading = false;
@@ -35,7 +36,26 @@ class _LoginScreenState extends State<LoginScreen> {
   void initState() {
     super.initState();
     _errorMessage = widget.initialMessage;
+    _emailFocusNode.addListener(_handleEmailFocusChanged);
     _passwordController.addListener(_handlePasswordChanged);
+  }
+
+  void _handleEmailFocusChanged() {
+    if (!_emailFocusNode.hasFocus) {
+      _normalizeEmailInput();
+    }
+  }
+
+  void _normalizeEmailInput() {
+    final normalizedEmail = _emailController.text.trim().toLowerCase();
+    if (_emailController.text == normalizedEmail) {
+      return;
+    }
+
+    _emailController.value = TextEditingValue(
+      text: normalizedEmail,
+      selection: TextSelection.collapsed(offset: normalizedEmail.length),
+    );
   }
 
   void _handlePasswordChanged() {
@@ -52,6 +72,8 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   void dispose() {
+    _emailFocusNode.removeListener(_handleEmailFocusChanged);
+    _emailFocusNode.dispose();
     _emailController.dispose();
     _passwordController.removeListener(_handlePasswordChanged);
     _passwordController.dispose();
@@ -59,6 +81,8 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _submit() async {
+    _normalizeEmailInput();
+
     if (!_formKey.currentState!.validate()) {
       return;
     }
@@ -133,6 +157,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     const SizedBox(height: 28),
                     TextFormField(
                       controller: _emailController,
+                      focusNode: _emailFocusNode,
                       keyboardType: TextInputType.emailAddress,
                       textInputAction: TextInputAction.next,
                       decoration: const InputDecoration(

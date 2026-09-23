@@ -73,7 +73,7 @@ class AuthSession {
         .post(
           '/login',
           body: {
-            'email': email.trim(),
+            'email': email.trim().toLowerCase(),
             'password': password,
             'device_name': 'Flutter App',
           },
