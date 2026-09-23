@@ -6,9 +6,12 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../config/api_config.dart';
 import '../../services/api_client.dart';
 import '../../services/auth_session.dart';
-import '../../widgets/privacy_agreement_action.dart';
+import '../../shared/widgets/utility_app_bar_accent.dart';
 import '../notifications/mobile_notifications_screen.dart';
 import '../student/student_live_tracking_screen.dart';
+import 'parent_more_screen.dart';
+
+enum ParentDestination { home, child, tracking, notifications, more }
 
 class ParentDashboardScreen extends StatefulWidget {
   const ParentDashboardScreen({
@@ -34,6 +37,9 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
   bool _statusPollInFlight = false;
   int _liveTrackingReconnectRevision = 0;
   Timer? _statusTimer;
+  ParentDestination _destination = ParentDestination.home;
+  final MobileNotificationsController _notificationsController =
+      MobileNotificationsController();
 
   @override
   void initState() {
@@ -48,6 +54,7 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
   @override
   void dispose() {
     _statusTimer?.cancel();
+    _notificationsController.dispose();
     super.dispose();
   }
 
@@ -172,6 +179,19 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
         return;
       }
 
+      if (update.status.trackedBusId !=
+          currentDashboard.busTripSummary?.busId) {
+        final refreshedDashboard = await _loadDashboard();
+        if (!mounted) {
+          return;
+        }
+        setState(() {
+          _dashboard = refreshedDashboard;
+          _liveTrackingReconnectRevision++;
+        });
+        return;
+      }
+
       setState(() {
         _dashboard = currentDashboard.copyWithStatus(update);
       });
@@ -180,14 +200,6 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
     } finally {
       _statusPollInFlight = false;
     }
-  }
-
-  void _openNotificationsScreen() {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => MobileNotificationsScreen(session: widget.session),
-      ),
-    );
   }
 
   Future<void> _openRegistrationEdit(String path) async {
@@ -215,112 +227,249 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  void _selectDestination(int index) {
+    final next = ParentDestination.values[index];
+    if (next == _destination) {
+      return;
+    }
+
+    if (next == ParentDestination.tracking &&
+        _dashboard?.canShowLiveTracking != true) {
+      _showMessage(
+        'Live tracking is available after both the Parent and linked Student are approved and assigned to a Bus.',
+      );
+      return;
+    }
+
+    setState(() => _destination = next);
+  }
+
+  String get _pageTitle {
+    return switch (_destination) {
+      ParentDestination.home => 'Parent Dashboard',
+      ParentDestination.child => 'Linked Student',
+      ParentDestination.tracking => 'Live Tracking',
+      ParentDestination.notifications => 'Notifications',
+      ParentDestination.more => 'More',
+    };
+  }
+
+  Widget _dashboardList(List<Widget> children) {
+    return RefreshIndicator(
+      onRefresh: _refresh,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(20),
+        children: children,
+      ),
+    );
+  }
+
+  List<Widget> _destinationPages(ParentDashboardData dashboard) {
+    final linkedChildIsApproved = dashboard.linkedStudent?.isApproved == true;
+    final hasRequestSignal =
+        dashboard.activeWaitingState != null ||
+        dashboard.latestCannotWaitState != null;
+
+    return [
+      _dashboardList([
+        _ParentHeader(data: dashboard),
+        const SizedBox(height: 16),
+        if (dashboard.parent.isApproved &&
+            linkedChildIsApproved &&
+            hasRequestSignal)
+          _CurrentChildRequestCard(data: dashboard)
+        else
+          _ChildStatusCard(
+            data: dashboard,
+            onReviewRegistration: () =>
+                _openRegistrationEdit(dashboard.dashboard.registrationEditPath),
+          ),
+        if (dashboard.parent.isApproved && linkedChildIsApproved) ...[
+          const SizedBox(height: 16),
+          _LatestBoardingCard(boarding: dashboard.latestBoarding),
+        ],
+        if (dashboard.parent.isApproved) ...[
+          const SizedBox(height: 16),
+          _AnnouncementsCard(announcements: dashboard.announcements),
+        ],
+      ]),
+      _dashboardList([
+        _LinkedChildCard(student: dashboard.linkedStudent),
+        if (dashboard.parent.isApproved && linkedChildIsApproved) ...[
+          const SizedBox(height: 16),
+          _BusTripCard(summary: dashboard.busTripSummary),
+        ],
+      ]),
+      _dashboardList([
+        if (dashboard.canShowLiveTracking)
+          _ParentLiveTrackingCard(
+            session: widget.session,
+            apiClient: widget.apiClient,
+            parent: dashboard.parent,
+            summary: dashboard.busTripSummary!,
+            activeWaitingState: dashboard.activeWaitingState,
+            latestBoarding: dashboard.latestBoarding,
+            pickupPoints: dashboard.pickupPoints,
+            liveTrackingReconnectRevision: _liveTrackingReconnectRevision,
+          )
+        else
+          const _EmptyCard(
+            title: 'Live Tracking',
+            icon: Icons.map_outlined,
+            message:
+                'Tracking becomes available after approval and Bus assignment.',
+          ),
+      ]),
+      MobileNotificationsScreen(
+        key: const PageStorageKey('parent-notifications'),
+        session: widget.session,
+        apiClient: widget.apiClient,
+        embedded: true,
+        controller: _notificationsController,
+      ),
+      ParentMoreScreen(
+        session: widget.session,
+        onLogout: widget.onLogout,
+        apiClient: widget.apiClient,
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Parent Dashboard'),
-        actions: [
-          IconButton(
-            tooltip: 'Refresh',
-            onPressed: _isRefreshing ? null : _refresh,
-            icon: _isRefreshing
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.refresh),
-          ),
-          IconButton(
-            tooltip: 'Notifications',
-            onPressed: _openNotificationsScreen,
-            icon: const Icon(Icons.notifications_outlined),
-          ),
-          PrivacyAgreementAction(onLogout: widget.onLogout),
-        ],
-      ),
-      body: SafeArea(
-        child: Builder(
-          builder: (context) {
-            final dashboard = _dashboard;
-
-            if (_isLoading && dashboard == null) {
-              return const Center(child: CircularProgressIndicator());
-            }
-
-            if (dashboard == null) {
-              return _ParentDashboardError(
-                message:
-                    _errorMessage ?? 'No parent dashboard data was returned.',
-                onRetry: _loadInitialDashboard,
-              );
-            }
-
-            final linkedChildIsApproved =
-                dashboard.linkedStudent?.isApproved == true;
-
-            return Stack(
-              children: [
-                RefreshIndicator(
-                  onRefresh: _refresh,
-                  child: ListView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    padding: const EdgeInsets.all(20),
-                    children: [
-                      _ParentHeader(data: dashboard),
-                      const SizedBox(height: 16),
-                      _ChildStatusCard(
-                        data: dashboard,
-                        onReviewRegistration: () => _openRegistrationEdit(
-                          dashboard.dashboard.registrationEditPath,
-                        ),
-                      ),
-                      if (dashboard.parent.isApproved) ...[
-                        if (linkedChildIsApproved) ...[
-                          const SizedBox(height: 16),
-                          _CurrentChildRequestCard(data: dashboard),
-                          if (dashboard.canShowLiveTracking) ...[
-                            const SizedBox(height: 16),
-                            _ParentLiveTrackingCard(
-                              session: widget.session,
-                              apiClient: widget.apiClient,
-                              parent: dashboard.parent,
-                              summary: dashboard.busTripSummary!,
-                              activeWaitingState: dashboard.activeWaitingState,
-                              latestBoarding: dashboard.latestBoarding,
-                              pickupPoints: dashboard.pickupPoints,
-                              liveTrackingReconnectRevision:
-                                  _liveTrackingReconnectRevision,
-                            ),
-                          ],
-                          const SizedBox(height: 16),
-                          _BusTripCard(summary: dashboard.busTripSummary),
-                          const SizedBox(height: 16),
-                          _LatestBoardingCard(
-                            boarding: dashboard.latestBoarding,
-                          ),
-                        ],
-                        const SizedBox(height: 16),
-                        _AnnouncementsCard(
-                          announcements: dashboard.announcements,
-                        ),
-                        const SizedBox(height: 16),
-                        _LinkedChildCard(student: dashboard.linkedStudent),
-                      ],
-                    ],
-                  ),
-                ),
-                if (_isRefreshing)
-                  const Positioned(
-                    left: 0,
-                    right: 0,
-                    top: 0,
-                    child: LinearProgressIndicator(),
-                  ),
-              ],
+    final baseTheme = Theme.of(context);
+    return Theme(
+      data: baseTheme.copyWith(
+        scaffoldBackgroundColor: const Color(0xFFF5FAF6),
+        appBarTheme: baseTheme.appBarTheme.copyWith(
+          backgroundColor: const Color(0xFFF5FAF6),
+          foregroundColor: const Color(0xFF173C27),
+          surfaceTintColor: Colors.transparent,
+        ),
+        navigationBarTheme: NavigationBarThemeData(
+          backgroundColor: const Color(0xFFFBFDFB),
+          indicatorColor: const Color(0xFFD5F2DE),
+          labelTextStyle: WidgetStateProperty.resolveWith((states) {
+            return TextStyle(
+              color: states.contains(WidgetState.selected)
+                  ? const Color(0xFF146236)
+                  : const Color(0xFF405448),
+              fontSize: 11,
+              fontWeight: states.contains(WidgetState.selected)
+                  ? FontWeight.w800
+                  : FontWeight.w600,
             );
-          },
+          }),
+        ),
+      ),
+      child: PopScope(
+        canPop: _destination == ParentDestination.home,
+        onPopInvokedWithResult: (didPop, result) {
+          if (!didPop) {
+            setState(() => _destination = ParentDestination.home);
+          }
+        },
+        child: Scaffold(
+          appBar: AppBar(
+            title: Text(_pageTitle),
+            actions: [
+              if (_destination == ParentDestination.notifications)
+                ListenableBuilder(
+                  listenable: _notificationsController,
+                  builder: (context, child) => IconButton(
+                    tooltip: 'Refresh',
+                    onPressed: _notificationsController.canRefresh
+                        ? _notificationsController.refresh
+                        : null,
+                    icon: UtilityRefreshIcon(
+                      isRefreshing: _notificationsController.isRefreshing,
+                    ),
+                  ),
+                )
+              else if (_destination.index <= ParentDestination.tracking.index)
+                IconButton(
+                  tooltip: 'Refresh',
+                  onPressed: _isRefreshing ? null : _refresh,
+                  icon: _isRefreshing
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.refresh),
+                ),
+            ],
+          ),
+          body: SafeArea(
+            top: false,
+            child: Builder(
+              builder: (context) {
+                final dashboard = _dashboard;
+                if (_isLoading && dashboard == null) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (dashboard == null) {
+                  return _ParentDashboardError(
+                    message:
+                        _errorMessage ??
+                        'No parent dashboard data was returned.',
+                    onRetry: _loadInitialDashboard,
+                  );
+                }
+                return Stack(
+                  children: [
+                    IndexedStack(
+                      index: _destination.index,
+                      children: _destinationPages(dashboard),
+                    ),
+                    if (_isRefreshing)
+                      const Positioned(
+                        left: 0,
+                        right: 0,
+                        top: 0,
+                        child: LinearProgressIndicator(),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ),
+          bottomNavigationBar: SafeArea(
+            top: false,
+            child: NavigationBar(
+              selectedIndex: _destination.index,
+              onDestinationSelected: _selectDestination,
+              labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+              destinations: const [
+                NavigationDestination(
+                  icon: Icon(Icons.home_outlined),
+                  selectedIcon: Icon(Icons.home),
+                  label: 'Home',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.child_care_outlined),
+                  selectedIcon: Icon(Icons.child_care),
+                  label: 'Child',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.location_on_outlined),
+                  selectedIcon: Icon(Icons.location_on),
+                  label: 'Tracking',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.notifications_outlined),
+                  selectedIcon: Icon(Icons.notifications),
+                  label: 'Notifs',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.more_horiz),
+                  selectedIcon: Icon(Icons.more),
+                  label: 'More',
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -396,7 +545,9 @@ class ParentDashboardData {
       parent: parent.copyWithApproval(update.parent),
       linkedStudent: update.linkedStudent ?? linkedStudent,
       dashboard: dashboard.copyWithStatus(update.status),
-      busTripSummary: busTripSummary,
+      busTripSummary: busTripSummary?.copyWithActiveTrip(
+        update.status.hasActiveTrip,
+      ),
       activeWaitingState: update.activeWaitingState,
       latestCannotWaitState: update.latestCannotWaitState,
       latestBoarding: update.latestBoarding ?? latestBoarding,
@@ -528,6 +679,7 @@ class BusTripSummary {
   final String driverName;
   final String tripStatus;
   final String tripDirection;
+  bool get hasActiveTrip => tripStatus.trim().toLowerCase() == 'active';
 
   factory BusTripSummary.fromJson(Map<String, dynamic> json) {
     final bus = _asMap(json['bus']);
@@ -544,6 +696,19 @@ class BusTripSummary {
       driverName: _string(driver['full_name'], 'Driver unavailable'),
       tripStatus: _label(_string(trip['trip_status'], 'No Active Trip')),
       tripDirection: _directionLabel(_string(trip['trip_direction'])),
+    );
+  }
+
+  BusTripSummary copyWithActiveTrip(bool hasActiveTrip) {
+    return BusTripSummary(
+      busId: busId,
+      busName: busName,
+      plateNumber: plateNumber,
+      routeName: routeName,
+      routeMap: routeMap,
+      driverName: driverName,
+      tripStatus: hasActiveTrip ? 'Active' : 'No Active Trip',
+      tripDirection: tripDirection,
     );
   }
 }
@@ -741,17 +906,23 @@ class ParentApprovalStatus {
 class ParentStatusSummary {
   const ParentStatusSummary({
     required this.canMonitor,
+    required this.trackedBusId,
+    required this.hasActiveTrip,
     required this.currentStatus,
     required this.statusMessage,
   });
 
   final bool canMonitor;
+  final int? trackedBusId;
+  final bool hasActiveTrip;
   final String currentStatus;
   final String statusMessage;
 
   factory ParentStatusSummary.fromJson(Map<String, dynamic> json) {
     return ParentStatusSummary(
       canMonitor: json['can_monitor'] == true,
+      trackedBusId: _nullableInt(json['tracked_bus_id']),
+      hasActiveTrip: json['has_active_trip'] == true,
       currentStatus: _string(json['current_status'], 'Unknown'),
       statusMessage: _string(json['status_message']),
     );
@@ -765,21 +936,45 @@ class _ParentHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Welcome, ${data.parent.fullName}',
-          style: Theme.of(
-            context,
-          ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
+    return Card(
+      color: const Color(0xFF146C3A),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Row(
+          children: [
+            const CircleAvatar(
+              radius: 28,
+              backgroundColor: Color(0xFF3C8B5D),
+              child: Icon(Icons.family_restroom, color: Colors.white, size: 30),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Welcome,',
+                    style: TextStyle(color: Color(0xFFDDF3E4)),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    data.parent.fullName,
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Monitoring ${data.linkedStudent?.fullName ?? data.parent.studentIdNumber}',
+                    style: const TextStyle(color: Color(0xFFDDF3E4)),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
-        const SizedBox(height: 6),
-        Text(
-          'Monitoring for ${data.linkedStudent?.fullName ?? data.parent.studentIdNumber}',
-          style: TextStyle(color: Colors.grey.shade700),
-        ),
-      ],
+      ),
     );
   }
 }
@@ -974,12 +1169,9 @@ class _BusTripCard extends StatelessWidget {
       icon: Icons.directions_bus_outlined,
       children: [
         _InfoRow(label: 'Bus', value: data.busName),
-        _InfoRow(label: 'Plate', value: data.plateNumber),
         _InfoRow(label: 'Route', value: data.routeName),
         _InfoRow(label: 'Driver', value: data.driverName),
         _InfoRow(label: 'Trip status', value: data.tripStatus),
-        if (data.tripDirection.isNotEmpty)
-          _InfoRow(label: 'Direction', value: data.tripDirection),
       ],
     );
   }
@@ -1008,38 +1200,27 @@ class _ParentLiveTrackingCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return _SectionCard(
-      title: 'Live Tracking',
-      icon: Icons.map_outlined,
-      children: [
-        Text(
-          'Read-only live bus status for your child.',
-          style: TextStyle(color: Colors.grey.shade700),
-        ),
-        const SizedBox(height: 12),
-        StudentLiveTrackingPreview(
-          session: session,
-          apiClient: apiClient,
-          barangayId: parent.barangayId,
-          selectedBusId: summary.busId!,
-          showEtaPanel: true,
-          reconnectRevision: liveTrackingReconnectRevision,
-          fallbackBusName: summary.busName,
-          fallbackRouteName: summary.routeName,
-          fallbackDriverName: summary.driverName,
-          showDriverInSummary: true,
-          routeMap: summary.routeMap,
-          activePickupPointId: activeWaitingState?.pickupPointId,
-          activePickupPointLatitude: activeWaitingState?.pickupPointLatitude,
-          activePickupPointLongitude: activeWaitingState?.pickupPointLongitude,
-          latestBoardingPickupPointId: latestBoarding?.pickupPointId,
-          latestBoardingPickupPointLatitude:
-              latestBoarding?.pickupPointLatitude,
-          latestBoardingPickupPointLongitude:
-              latestBoarding?.pickupPointLongitude,
-          pickupPoints: pickupPoints,
-        ),
-      ],
+    return StudentLiveTrackingPreview(
+      session: session,
+      apiClient: apiClient,
+      barangayId: parent.barangayId,
+      selectedBusId: summary.busId!,
+      hasActiveTrip: summary.hasActiveTrip,
+      showEtaPanel: true,
+      compact: false,
+      reconnectRevision: liveTrackingReconnectRevision,
+      fallbackBusName: summary.busName,
+      fallbackRouteName: summary.routeName,
+      fallbackDriverName: summary.driverName,
+      showDriverInSummary: true,
+      routeMap: summary.routeMap,
+      activePickupPointId: activeWaitingState?.pickupPointId,
+      activePickupPointLatitude: activeWaitingState?.pickupPointLatitude,
+      activePickupPointLongitude: activeWaitingState?.pickupPointLongitude,
+      latestBoardingPickupPointId: latestBoarding?.pickupPointId,
+      latestBoardingPickupPointLatitude: latestBoarding?.pickupPointLatitude,
+      latestBoardingPickupPointLongitude: latestBoarding?.pickupPointLongitude,
+      pickupPoints: pickupPoints,
     );
   }
 }

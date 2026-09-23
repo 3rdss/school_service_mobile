@@ -250,157 +250,154 @@ class _StudentFeedbackScreenState extends State<StudentFeedbackScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Submit Feedback')),
+      appBar: AppBar(title: const Text('Feedback / Reports')),
       body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(20),
-          children: [
-            Text(
-              'Submit Feedback / Report',
-              style: Theme.of(
-                context,
-              ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Send reports or service suggestions to your school service admins.',
-              style: TextStyle(color: Colors.grey.shade700),
-            ),
-            const SizedBox(height: 16),
-            _StatusMessage(
-              successMessage: _successMessage,
-              errorMessage: _generalError,
-            ),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Form(
-                  key: _formKey,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.feedback_outlined,
-                            size: 20,
-                            color: Theme.of(context).colorScheme.primary,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Feedback',
-                              style: Theme.of(context).textTheme.titleMedium
-                                  ?.copyWith(fontWeight: FontWeight.w700),
+        child: RefreshIndicator(
+          onRefresh: () => _loadFeedbackHistory(isRefresh: true),
+          child: ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.all(20),
+            children: [
+              Text(
+                'Send reports or service suggestions to your school service admins.',
+                style: TextStyle(color: Colors.grey.shade700),
+              ),
+              const SizedBox(height: 16),
+              _StatusMessage(
+                successMessage: _successMessage,
+                errorMessage: _generalError,
+              ),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Form(
+                    key: _formKey,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.feedback_outlined,
+                              size: 20,
+                              color: Theme.of(context).colorScheme.primary,
                             ),
-                          ),
-                          const _LimitBadge(),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
-                      DropdownButtonFormField<String>(
-                        initialValue: _category,
-                        decoration: InputDecoration(
-                          labelText: 'Category',
-                          prefixIcon: const Icon(Icons.category_outlined),
-                          errorText: _fieldErrors['category'],
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Feedback',
+                                style: Theme.of(context).textTheme.titleMedium
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                            ),
+                            const _LimitBadge(),
+                          ],
                         ),
-                        hint: const Text('Select Category'),
-                        items: const [
-                          DropdownMenuItem(
-                            value: 'bus_delay',
-                            child: Text('Bus Delay'),
+                        const SizedBox(height: 16),
+                        DropdownButtonFormField<String>(
+                          initialValue: _category,
+                          decoration: InputDecoration(
+                            labelText: 'Category',
+                            prefixIcon: const Icon(Icons.category_outlined),
+                            errorText: _fieldErrors['category'],
                           ),
-                          DropdownMenuItem(
-                            value: 'driver_behavior',
-                            child: Text('Driver Behavior'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'safety_concern',
-                            child: Text('Safety Concern'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'service_suggestion',
-                            child: Text('Service Suggestion'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'other',
-                            child: Text('Other'),
-                          ),
-                        ],
-                        onChanged: _isSubmitting
-                            ? null
-                            : (value) => setState(() => _category = value),
-                        validator: (value) =>
-                            value == null ? 'Category is required.' : null,
-                      ),
-                      const SizedBox(height: 14),
-                      TextFormField(
-                        controller: _subjectController,
-                        enabled: !_isSubmitting,
-                        maxLength: 255,
-                        textInputAction: TextInputAction.next,
-                        decoration: InputDecoration(
-                          labelText: 'Subject',
-                          hintText: 'Short title',
-                          prefixIcon: const Icon(Icons.subject_outlined),
-                          errorText: _fieldErrors['subject'],
-                          counterText: '',
+                          hint: const Text('Select Category'),
+                          items: const [
+                            DropdownMenuItem(
+                              value: 'bus_delay',
+                              child: Text('Bus Delay'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'driver_behavior',
+                              child: Text('Driver Behavior'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'safety_concern',
+                              child: Text('Safety Concern'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'service_suggestion',
+                              child: Text('Service Suggestion'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'other',
+                              child: Text('Other'),
+                            ),
+                          ],
+                          onChanged: _isSubmitting
+                              ? null
+                              : (value) => setState(() => _category = value),
+                          validator: (value) =>
+                              value == null ? 'Category is required.' : null,
                         ),
-                        validator: (value) =>
-                            _limitedText(value, 255, 'Subject'),
-                      ),
-                      const SizedBox(height: 14),
-                      TextFormField(
-                        controller: _messageController,
-                        enabled: !_isSubmitting,
-                        minLines: 4,
-                        maxLines: 7,
-                        maxLength: 3000,
-                        textInputAction: TextInputAction.newline,
-                        decoration: InputDecoration(
-                          labelText: 'Details',
-                          hintText:
-                              'Write your feedback or report details here...',
-                          prefixIcon: const Icon(Icons.notes_outlined),
-                          errorText: _fieldErrors['message'],
-                          alignLabelWithHint: true,
+                        const SizedBox(height: 14),
+                        TextFormField(
+                          controller: _subjectController,
+                          enabled: !_isSubmitting,
+                          maxLength: 255,
+                          textInputAction: TextInputAction.next,
+                          decoration: InputDecoration(
+                            labelText: 'Subject',
+                            hintText: 'Short title',
+                            prefixIcon: const Icon(Icons.subject_outlined),
+                            errorText: _fieldErrors['subject'],
+                            counterText: '',
+                          ),
+                          validator: (value) =>
+                              _limitedText(value, 255, 'Subject'),
                         ),
-                        validator: (value) =>
-                            _limitedText(value, 3000, 'Details'),
-                      ),
-                      const SizedBox(height: 8),
-                      FilledButton.icon(
-                        onPressed: _isSubmitting ? null : _submit,
-                        icon: _isSubmitting
-                            ? const SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(Icons.send_outlined),
-                        label: Text(
-                          _isSubmitting ? 'Submitting...' : 'Submit Feedback',
+                        const SizedBox(height: 14),
+                        TextFormField(
+                          controller: _messageController,
+                          enabled: !_isSubmitting,
+                          minLines: 4,
+                          maxLines: 7,
+                          maxLength: 3000,
+                          textInputAction: TextInputAction.newline,
+                          decoration: InputDecoration(
+                            labelText: 'Details',
+                            hintText:
+                                'Write your feedback or report details here...',
+                            prefixIcon: const Icon(Icons.notes_outlined),
+                            errorText: _fieldErrors['message'],
+                            alignLabelWithHint: true,
+                          ),
+                          validator: (value) =>
+                              _limitedText(value, 3000, 'Details'),
                         ),
-                      ),
-                    ],
+                        const SizedBox(height: 8),
+                        FilledButton.icon(
+                          onPressed: _isSubmitting ? null : _submit,
+                          icon: _isSubmitting
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.send_outlined),
+                          label: Text(
+                            _isSubmitting ? 'Submitting...' : 'Submit Feedback',
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
-            const SizedBox(height: 16),
-            _FeedbackHistoryCard(
-              items: _feedbackItems,
-              isLoading: _isLoadingHistory,
-              isRefreshing: _isRefreshingHistory,
-              errorMessage: _historyError,
-              dismissingFeedbackId: _dismissingFeedbackId,
-              onRefresh: () => _loadFeedbackHistory(isRefresh: true),
-              onDismiss: _dismissFeedback,
-            ),
-          ],
+              const SizedBox(height: 16),
+              _FeedbackHistoryCard(
+                items: _feedbackItems,
+                isLoading: _isLoadingHistory,
+                isRefreshing: _isRefreshingHistory,
+                errorMessage: _historyError,
+                dismissingFeedbackId: _dismissingFeedbackId,
+                onRefresh: () => _loadFeedbackHistory(isRefresh: true),
+                onDismiss: _dismissFeedback,
+              ),
+            ],
+          ),
         ),
       ),
     );

@@ -5,6 +5,7 @@ import '../notifications/mobile_notifications_screen.dart';
 import '../../services/api_client.dart';
 import '../../services/auth_session.dart';
 import '../../widgets/privacy_agreement_action.dart';
+import 'admin_profile_screen.dart';
 
 class AdminDashboardScreen extends StatefulWidget {
   const AdminDashboardScreen({
@@ -26,6 +27,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   Map<String, dynamic>? _dashboard;
   bool _isLoading = true;
   bool _isRefreshing = false;
+  bool _notificationsOpen = false;
+  int _selectedIndex = 0;
   String? _errorMessage;
 
   @override
@@ -78,7 +81,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       }
 
       setState(() {
-        _errorMessage = 'Unable to load the barangay-admin dashboard.';
+        _errorMessage = 'Unable to load the Company Admin dashboard.';
         _isLoading = false;
       });
     }
@@ -120,7 +123,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         return;
       }
 
-      const message = 'Unable to refresh the barangay-admin dashboard.';
+      const message = 'Unable to refresh the Company Admin dashboard.';
       if (_dashboard == null) {
         setState(() => _errorMessage = message);
       } else {
@@ -135,8 +138,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     }
   }
 
-  void _openNotifications() {
-    Navigator.of(context).push(
+  Future<void> _openNotifications() async {
+    if (_notificationsOpen) {
+      return;
+    }
+    _notificationsOpen = true;
+    await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => MobileNotificationsScreen(
           session: widget.session,
@@ -144,6 +151,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         ),
       ),
     );
+    _notificationsOpen = false;
   }
 
   Future<void> _openWeb(String? url) async {
@@ -155,7 +163,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     }
 
     final uri = Uri.tryParse(url);
-    if (uri == null) {
+    if (uri == null ||
+        !uri.hasScheme ||
+        (uri.scheme != 'http' && uri.scheme != 'https')) {
       setState(() {
         _errorMessage = 'Web link is not valid.';
       });
@@ -167,6 +177,42 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       setState(() {
         _errorMessage = 'Unable to open the web page.';
       });
+    }
+  }
+
+  Future<void> _confirmLogout() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Log out?'),
+        content: const Text('You will need to log in again to use the app.'),
+        actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+        actions: [
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(context).colorScheme.error,
+                foregroundColor: Theme.of(context).colorScheme.onError,
+              ),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Log Out'),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true) {
+      widget.onLogout();
     }
   }
 
@@ -191,367 +237,660 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final titles = ['Company Admin', 'Overview', 'Activity', 'Updates', 'More'];
+    return PopScope(
+      canPop: _selectedIndex == 0,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop && _selectedIndex != 0) {
+          setState(() => _selectedIndex = 0);
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          backgroundColor: Theme.of(context).colorScheme.surface,
+          title: Text(titles[_selectedIndex]),
+          actions: [
+            IconButton(
+              tooltip: 'Refresh dashboard',
+              onPressed: _isRefreshing ? null : _refresh,
+              icon: _isRefreshing
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.refresh),
+            ),
+            IconButton(
+              tooltip: 'Notifications',
+              onPressed: _openNotifications,
+              icon: const Icon(Icons.notifications_none_outlined),
+            ),
+          ],
+        ),
+        body: SafeArea(
+          child: Builder(
+            builder: (context) {
+              final dashboard = _dashboard;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Barangay Admin'),
-        actions: [
-          IconButton(
-            tooltip: 'Refresh dashboard',
-            onPressed: _isRefreshing ? null : _refresh,
-            icon: _isRefreshing
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.refresh),
-          ),
-          IconButton(
-            tooltip: 'Notifications',
-            onPressed: _openNotifications,
-            icon: const Icon(Icons.notifications_none_outlined),
-          ),
-          PrivacyAgreementAction(onLogout: widget.onLogout),
-        ],
-      ),
-      body: SafeArea(
-        child: Builder(
-          builder: (context) {
-            final dashboard = _dashboard;
+              if (_isLoading && dashboard == null) {
+                return const _LoadingView();
+              }
 
-            if (_isLoading && dashboard == null) {
-              return const _LoadingView();
-            }
+              if (dashboard == null) {
+                return _ErrorView(
+                  message:
+                      _errorMessage ??
+                      'No Company Admin dashboard data was returned.',
+                  onRetry: _loadInitialDashboard,
+                );
+              }
 
-            if (dashboard == null) {
-              return _ErrorView(
-                message:
-                    _errorMessage ??
-                    'No barangay-admin dashboard data returned.',
-                onRetry: _loadInitialDashboard,
+              final summary = _mapOrEmpty(dashboard['summary']);
+              final webUrls = _mapOrEmpty(dashboard['web_urls']);
+              final dashboardInfo = _mapOrEmpty(dashboard['dashboard']);
+              final company = _mapOrEmpty(dashboardInfo['barangay']);
+              final recentActivities = _listOfMaps(
+                dashboard['recent_activities'],
               );
-            }
+              final recentAnnouncements = _listOfMaps(
+                dashboard['recent_announcements'],
+              );
+              final recentFeedback = _listOfMaps(dashboard['recent_feedback']);
 
-            return Stack(
-              children: [
-                RefreshIndicator(
-                  onRefresh: _refresh,
-                  child: Builder(
-                    builder: (context) {
-                      final data = dashboard;
-                      final summary = _mapOrEmpty(data['summary']);
-                      final webUrls = _mapOrEmpty(data['web_urls']);
-                      final dashboardInfo = _mapOrEmpty(data['dashboard']);
-                      final barangay = _mapOrEmpty(dashboardInfo['barangay']);
-                      final recentActivities = _listOfMaps(
-                        data['recent_activities'],
-                      );
-                      final recentAnnouncements = _listOfMaps(
-                        data['recent_announcements'],
-                      );
-                      final recentFeedback = _listOfMaps(
-                        data['recent_feedback'],
-                      );
-
-                      final coreSummaryCards = [
-                        _MetricCard(
-                          label: 'Students',
-                          value: _asInt(summary['total_students']).toString(),
-                          icon: Icons.school_outlined,
-                        ),
-                        _MetricCard(
-                          label: 'Parents',
-                          value: _asInt(summary['total_parents']).toString(),
-                          icon: Icons.family_restroom_outlined,
-                        ),
-                        _MetricCard(
-                          label: 'Drivers',
-                          value: _asInt(summary['total_drivers']).toString(),
-                          icon: Icons.badge_outlined,
-                        ),
-                        _MetricCard(
-                          label: 'Buses',
-                          value: _asInt(summary['total_buses']).toString(),
-                          icon: Icons.directions_bus_outlined,
-                        ),
-                        _MetricCard(
-                          label: 'Routes',
-                          value: _asInt(summary['total_routes']).toString(),
-                          icon: Icons.route_outlined,
-                        ),
-                        _MetricCard(
-                          label: 'Schedules',
-                          value: _asInt(summary['total_schedules']).toString(),
-                          icon: Icons.event_outlined,
-                        ),
-                        _MetricCard(
-                          label: 'Pickup Points',
-                          value: _asInt(
-                            summary['total_pickup_points'],
-                          ).toString(),
-                          icon: Icons.place_outlined,
-                        ),
-                      ];
-
-                      final operationSummaryCards = [
-                        _MetricCard(
-                          label: 'Active Trips',
-                          value: _asInt(summary['active_trips']).toString(),
-                          icon: Icons.directions_bus_outlined,
-                        ),
-                        _MetricCard(
-                          label: 'Available Buses',
-                          value: _asInt(summary['available_buses']).toString(),
-                          icon: Icons.directions_bus_filled_outlined,
-                        ),
-                        _MetricCard(
-                          label: 'Waiting Requests',
-                          value: _asInt(
-                            summary['active_waiting_requests'],
-                          ).toString(),
-                          icon: Icons.front_hand_outlined,
-                        ),
-                        _MetricCard(
-                          label: 'Announce',
-                          value: _asInt(
-                            summary['active_announcements'],
-                          ).toString(),
-                          icon: Icons.campaign_outlined,
-                        ),
-                        _MetricCard(
-                          label: 'Submitted Feedback',
-                          value: _asInt(
-                            summary['submitted_feedback'],
-                          ).toString(),
-                          icon: Icons.feedback_outlined,
-                        ),
-                        _MetricCard(
-                          label: 'Overspeed Events',
-                          value: _asInt(summary['overspeed_events']).toString(),
-                          icon: Icons.speed_outlined,
-                        ),
-                      ];
-
-                      return ListView(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        padding: const EdgeInsets.all(16),
-                        children: [
-                          _HeaderCard(
-                            barangayName: _asString(barangay['name']),
-                            onOpenDashboard: () => _openWeb(
-                              _asString(webUrls['dashboard'], fallback: ''),
-                            ),
-                            onOpenManagement: () => _openWeb(
-                              _asString(webUrls['management'], fallback: ''),
-                            ),
-                            onOpenAnnouncements: () => _openWeb(
-                              _asString(webUrls['announcements'], fallback: ''),
-                            ),
-                          ),
-                          if (_errorMessage != null) ...[
-                            const SizedBox(height: 12),
-                            _InlineNotice(
-                              message: _errorMessage!,
-                              onDismiss: () =>
-                                  setState(() => _errorMessage = null),
-                            ),
-                          ],
-                          const SizedBox(height: 12),
-                          Text(
-                            'Barangay Overview',
-                            style: theme.textTheme.titleLarge?.copyWith(
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            'Read-only counts for the active barangay.',
-                            style: TextStyle(color: Colors.grey.shade700),
-                          ),
-                          const SizedBox(height: 12),
-                          _SummaryGrid(children: coreSummaryCards),
-                          const SizedBox(height: 12),
-                          Text(
-                            'Operations',
-                            style: theme.textTheme.titleLarge?.copyWith(
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            'Light operational snapshot and status counts.',
-                            style: TextStyle(color: Colors.grey.shade700),
-                          ),
-                          const SizedBox(height: 12),
-                          _SummaryGrid(children: operationSummaryCards),
-                          const SizedBox(height: 12),
-                          _SectionHeader(
-                            title: 'Recent Activity',
-                            subtitle: 'Approvals, trips, and boarding updates.',
-                          ),
-                          const SizedBox(height: 12),
-                          if (recentActivities.isEmpty)
-                            const _EmptyState(
-                              message:
-                                  'No recent activity data is available yet.',
-                            )
-                          else
-                            ...recentActivities.map(
-                              (activity) => Padding(
-                                padding: const EdgeInsets.only(bottom: 12),
-                                child: _ActivityCard(
-                                  type: _asString(activity['type']),
-                                  details: _asString(activity['details']),
-                                  date: _asString(activity['date']),
-                                ),
-                              ),
-                            ),
-                          const SizedBox(height: 6),
-                          _SectionHeader(
-                            title: 'Latest Announcements',
-                            subtitle: 'Active announcements for this barangay.',
-                          ),
-                          const SizedBox(height: 10),
-                          if (recentAnnouncements.isEmpty)
-                            const _EmptyState(
-                              message: 'No active announcements yet.',
-                            )
-                          else
-                            ...recentAnnouncements.map(
-                              (announcement) => Padding(
-                                padding: const EdgeInsets.only(bottom: 12),
-                                child: _AnnouncementCard(
-                                  title: _asString(announcement['title']),
-                                  body: _asString(announcement['body']),
-                                  date: _asString(announcement['date']),
-                                ),
-                              ),
-                            ),
-                          const SizedBox(height: 6),
-                          _SectionHeader(
-                            title: 'Latest Feedback',
-                            subtitle: 'Recent student reports and concerns.',
-                          ),
-                          const SizedBox(height: 10),
-                          if (recentFeedback.isEmpty)
-                            const _EmptyState(
-                              message: 'No student feedback yet.',
-                            )
-                          else
-                            ...recentFeedback.map(
-                              (feedback) => Padding(
-                                padding: const EdgeInsets.only(bottom: 12),
-                                child: _FeedbackCard(
-                                  subject: _asString(feedback['subject']),
-                                  studentName: _asString(
-                                    feedback['student_name'],
-                                  ),
-                                  category: _asString(feedback['category']),
-                                  status: _asString(feedback['status']),
-                                  date: _asString(feedback['date']),
-                                ),
-                              ),
-                            ),
-                          const SizedBox(height: 6),
-                          _SectionHeader(
-                            title: 'Web Shortcuts',
-                            subtitle: 'Heavy admin pages stay on the web.',
-                          ),
-                          const SizedBox(height: 10),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _WebActionButton(
-                                  label: 'Manage on Web',
-                                  icon: Icons.open_in_new,
-                                  onPressed: () => _openWeb(
-                                    _asString(
-                                      webUrls['management'],
-                                      fallback: '',
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _WebActionButton(
-                                  label: 'Announcements',
-                                  icon: Icons.campaign_outlined,
-                                  onPressed: () => _openWeb(
-                                    _asString(
-                                      webUrls['announcements'],
-                                      fallback: '',
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _WebActionButton(
-                                  label: 'Feedback',
-                                  icon: Icons.feedback_outlined,
-                                  onPressed: () => _openWeb(
-                                    _asString(
-                                      webUrls['feedback'],
-                                      fallback: '',
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _WebActionButton(
-                                  label: 'Overspeed',
-                                  icon: Icons.speed_outlined,
-                                  onPressed: () => _openWeb(
-                                    _asString(
-                                      webUrls['overspeed'],
-                                      fallback: '',
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      );
-                    },
-                  ),
+              final coreSummaryCards = [
+                _MetricCard(
+                  label: 'Students',
+                  value: _asInt(summary['total_students']).toString(),
+                  icon: Icons.school_outlined,
                 ),
-                if (_isRefreshing)
-                  const Positioned(
-                    left: 0,
-                    right: 0,
-                    top: 0,
-                    child: LinearProgressIndicator(),
-                  ),
-              ],
-            );
+                _MetricCard(
+                  label: 'Parents',
+                  value: _asInt(summary['total_parents']).toString(),
+                  icon: Icons.family_restroom_outlined,
+                ),
+                _MetricCard(
+                  label: 'Drivers',
+                  value: _asInt(summary['total_drivers']).toString(),
+                  icon: Icons.badge_outlined,
+                ),
+                _MetricCard(
+                  label: 'Buses',
+                  value: _asInt(summary['total_buses']).toString(),
+                  icon: Icons.directions_bus_outlined,
+                ),
+                _MetricCard(
+                  label: 'Routes',
+                  value: _asInt(summary['total_routes']).toString(),
+                  icon: Icons.route_outlined,
+                ),
+                _MetricCard(
+                  label: 'Schedules',
+                  value: _asInt(summary['total_schedules']).toString(),
+                  icon: Icons.event_outlined,
+                ),
+                _MetricCard(
+                  label: 'Pickup Points',
+                  value: _asInt(summary['total_pickup_points']).toString(),
+                  icon: Icons.place_outlined,
+                ),
+              ];
+              final operationSummaryCards = [
+                _MetricCard(
+                  label: 'Active Trips',
+                  value: _asInt(summary['active_trips']).toString(),
+                  icon: Icons.directions_bus_outlined,
+                ),
+                _MetricCard(
+                  label: 'Available Buses',
+                  value: _asInt(summary['available_buses']).toString(),
+                  icon: Icons.directions_bus_filled_outlined,
+                ),
+                _MetricCard(
+                  label: 'Waiting Requests',
+                  value: _asInt(summary['active_waiting_requests']).toString(),
+                  icon: Icons.front_hand_outlined,
+                ),
+                _MetricCard(
+                  label: 'Announcements',
+                  value: _asInt(summary['active_announcements']).toString(),
+                  icon: Icons.campaign_outlined,
+                ),
+                _MetricCard(
+                  label: 'Submitted Feedback',
+                  value: _asInt(summary['submitted_feedback']).toString(),
+                  icon: Icons.feedback_outlined,
+                ),
+                _MetricCard(
+                  label: 'Overspeed Events',
+                  value: _asInt(summary['overspeed_events']).toString(),
+                  icon: Icons.speed_outlined,
+                ),
+              ];
+
+              final pages = <Widget>[
+                _AdminPage(
+                  storageKey: 'company-admin-home',
+                  onRefresh: _refresh,
+                  children: [
+                    _HeaderCard(
+                      companyName: _asString(company['name']),
+                      onOpenDashboard: () => _openWeb(
+                        _asString(webUrls['dashboard'], fallback: ''),
+                      ),
+                    ),
+                    if (_errorMessage != null) ...[
+                      const SizedBox(height: 12),
+                      _InlineNotice(
+                        message: _errorMessage!,
+                        onDismiss: () => setState(() => _errorMessage = null),
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    const _SectionHeader(
+                      title: 'Today at a Glance',
+                      subtitle: 'Current operational status for your Company.',
+                    ),
+                    const SizedBox(height: 10),
+                    _SummaryGrid(children: operationSummaryCards),
+                  ],
+                ),
+                _AdminPage(
+                  storageKey: 'company-admin-overview',
+                  onRefresh: _refresh,
+                  children: [
+                    const _SectionHeader(
+                      title: 'Company Overview',
+                      subtitle: 'Read-only people, fleet, and route totals.',
+                    ),
+                    const SizedBox(height: 10),
+                    _SummaryGrid(children: coreSummaryCards),
+                    const SizedBox(height: 16),
+                    const _SectionHeader(
+                      title: 'Operations',
+                      subtitle: 'Current read-only operating totals.',
+                    ),
+                    const SizedBox(height: 10),
+                    _SummaryGrid(children: operationSummaryCards),
+                  ],
+                ),
+                _AdminPage(
+                  storageKey: 'company-admin-activity',
+                  onRefresh: _refresh,
+                  children: [
+                    _SectionHeader(
+                      title: 'Recent Activity',
+                      subtitle: 'Approvals, trips, and boarding updates.',
+                    ),
+                    const SizedBox(height: 12),
+                    if (recentActivities.isEmpty)
+                      const _EmptyState(
+                        message: 'No recent activity data is available yet.',
+                      )
+                    else
+                      ...recentActivities.map(
+                        (activity) => Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: _ActivityCard(
+                            type: _asString(activity['type']),
+                            details: _asString(activity['details']),
+                            date: _asString(activity['date']),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                _AdminPage(
+                  storageKey: 'company-admin-updates',
+                  onRefresh: _refresh,
+                  children: [
+                    _SectionHeader(
+                      title: 'Latest Announcements',
+                      subtitle: 'Active announcements for your Company.',
+                    ),
+                    const SizedBox(height: 10),
+                    if (recentAnnouncements.isEmpty)
+                      const _EmptyState(message: 'No active announcements yet.')
+                    else
+                      ...recentAnnouncements.map(
+                        (announcement) => Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: _AnnouncementCard(
+                            title: _asString(announcement['title']),
+                            body: _asString(announcement['body']),
+                            date: _asString(announcement['date']),
+                          ),
+                        ),
+                      ),
+                    const SizedBox(height: 8),
+                    _SectionHeader(
+                      title: 'Latest Feedback',
+                      subtitle: 'Recent student reports and concerns.',
+                    ),
+                    const SizedBox(height: 10),
+                    if (recentFeedback.isEmpty)
+                      const _EmptyState(message: 'No student feedback yet.')
+                    else
+                      ...recentFeedback.map(
+                        (feedback) => Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: _FeedbackCard(
+                            subject: _asString(feedback['subject']),
+                            studentName: _asString(feedback['student_name']),
+                            category: _asString(feedback['category']),
+                            status: _asString(feedback['status']),
+                            date: _asString(feedback['date']),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                _AdminPage(
+                  storageKey: 'company-admin-more',
+                  onRefresh: _refresh,
+                  children: [
+                    _AccountCard(
+                      name: widget.session.name,
+                      companyName: _asString(company['name']),
+                      approvalStatus: widget.session.approvalStatus,
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => AdminProfileScreen(
+                            session: widget.session,
+                            companyName: _asString(company['name']),
+                            apiClient: widget.apiClient,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    const _SectionHeader(
+                      title: 'Open on Laravel Web',
+                      subtitle:
+                          'Management and detailed reports remain on the secured website.',
+                    ),
+                    const SizedBox(height: 10),
+                    _WebShortcutGroup(
+                      storageKey: 'company-admin-management-shortcuts',
+                      icon: Icons.people_outline,
+                      title: 'Management',
+                      subtitle: 'Students, Parents, and Drivers',
+                      shortcuts: [
+                        _WebShortcut(
+                          'Students',
+                          Icons.school_outlined,
+                          () => _openWeb(
+                            _asString(webUrls['students'], fallback: ''),
+                          ),
+                        ),
+                        _WebShortcut(
+                          'Parents',
+                          Icons.family_restroom_outlined,
+                          () => _openWeb(
+                            _asString(webUrls['parents'], fallback: ''),
+                          ),
+                        ),
+                        _WebShortcut(
+                          'Drivers',
+                          Icons.badge_outlined,
+                          () => _openWeb(
+                            _asString(webUrls['drivers'], fallback: ''),
+                          ),
+                        ),
+                      ],
+                    ),
+                    _WebShortcutGroup(
+                      storageKey: 'company-admin-operations-shortcuts',
+                      icon: Icons.directions_bus_outlined,
+                      title: 'Operations',
+                      subtitle: 'Buses, routes, schedules, and monitoring',
+                      shortcuts: [
+                        _WebShortcut(
+                          'Buses',
+                          Icons.directions_bus_outlined,
+                          () => _openWeb(
+                            _asString(webUrls['buses'], fallback: ''),
+                          ),
+                        ),
+                        _WebShortcut(
+                          'Routes',
+                          Icons.route_outlined,
+                          () => _openWeb(
+                            _asString(webUrls['routes'], fallback: ''),
+                          ),
+                        ),
+                        _WebShortcut(
+                          'Schedules',
+                          Icons.event_outlined,
+                          () => _openWeb(
+                            _asString(webUrls['schedules'], fallback: ''),
+                          ),
+                        ),
+                        _WebShortcut(
+                          'Pickup Points',
+                          Icons.place_outlined,
+                          () => _openWeb(
+                            _asString(webUrls['pickup_points'], fallback: ''),
+                          ),
+                        ),
+                        _WebShortcut(
+                          'Announcements',
+                          Icons.campaign_outlined,
+                          () => _openWeb(
+                            _asString(webUrls['announcements'], fallback: ''),
+                          ),
+                        ),
+                        _WebShortcut(
+                          'Live Monitoring',
+                          Icons.location_searching,
+                          () => _openWeb(
+                            _asString(webUrls['live_monitoring'], fallback: ''),
+                          ),
+                        ),
+                      ],
+                    ),
+                    _WebShortcutGroup(
+                      storageKey: 'company-admin-reports-shortcuts',
+                      icon: Icons.analytics_outlined,
+                      title: 'Reports',
+                      subtitle: 'Analytics, logs, feedback, and history',
+                      shortcuts: [
+                        _WebShortcut(
+                          'Analytics',
+                          Icons.analytics_outlined,
+                          () => _openWeb(
+                            _asString(webUrls['analytics'], fallback: ''),
+                          ),
+                        ),
+                        _WebShortcut(
+                          'Audit Logs',
+                          Icons.history_outlined,
+                          () => _openWeb(
+                            _asString(webUrls['audit_logs'], fallback: ''),
+                          ),
+                        ),
+                        _WebShortcut(
+                          'Reports / Feedback',
+                          Icons.feedback_outlined,
+                          () => _openWeb(
+                            _asString(webUrls['feedback'], fallback: ''),
+                          ),
+                        ),
+                        _WebShortcut(
+                          'Trip History',
+                          Icons.route_outlined,
+                          () => _openWeb(
+                            _asString(webUrls['trip_history'], fallback: ''),
+                          ),
+                        ),
+                        _WebShortcut(
+                          'Overspeed Monitoring',
+                          Icons.speed_outlined,
+                          () => _openWeb(
+                            _asString(webUrls['overspeed'], fallback: ''),
+                          ),
+                        ),
+                      ],
+                    ),
+                    _MoreTile(
+                      icon: Icons.privacy_tip_outlined,
+                      title: 'Privacy',
+                      subtitle: 'Open the Privacy Notice & User Agreement.',
+                      onTap: () => PrivacyAgreementAction.open(context),
+                    ),
+                    _MoreTile(
+                      icon: Icons.logout,
+                      title: 'Log Out',
+                      subtitle: 'End this session on this device.',
+                      isDestructive: true,
+                      onTap: _confirmLogout,
+                    ),
+                  ],
+                ),
+              ];
+
+              return Stack(
+                children: [
+                  IndexedStack(index: _selectedIndex, children: pages),
+                  if (_isRefreshing && _selectedIndex == 0)
+                    const Positioned(
+                      left: 0,
+                      right: 0,
+                      top: 0,
+                      child: LinearProgressIndicator(),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+        bottomNavigationBar: NavigationBar(
+          selectedIndex: _selectedIndex,
+          indicatorColor: const Color(0xFFD5F2DE),
+          onDestinationSelected: (index) {
+            if (index != _selectedIndex) {
+              setState(() => _selectedIndex = index);
+            }
           },
+          destinations: const [
+            NavigationDestination(
+              icon: Icon(Icons.home_outlined),
+              selectedIcon: Icon(Icons.home),
+              label: 'Home',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.grid_view_outlined),
+              selectedIcon: Icon(Icons.grid_view),
+              label: 'Overview',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.history_outlined),
+              selectedIcon: Icon(Icons.history),
+              label: 'Activity',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.campaign_outlined),
+              selectedIcon: Icon(Icons.campaign),
+              label: 'Updates',
+            ),
+            NavigationDestination(icon: Icon(Icons.more_horiz), label: 'More'),
+          ],
         ),
       ),
     );
   }
 }
 
-class _HeaderCard extends StatelessWidget {
-  const _HeaderCard({
-    required this.barangayName,
-    required this.onOpenDashboard,
-    required this.onOpenManagement,
-    required this.onOpenAnnouncements,
+class _AdminPage extends StatelessWidget {
+  const _AdminPage({
+    required this.storageKey,
+    required this.onRefresh,
+    required this.children,
   });
 
-  final String barangayName;
+  final String storageKey;
+  final Future<void> Function() onRefresh;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return RefreshIndicator(
+      onRefresh: onRefresh,
+      child: ListView(
+        key: PageStorageKey<String>(storageKey),
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+        children: children,
+      ),
+    );
+  }
+}
+
+class _AccountCard extends StatelessWidget {
+  const _AccountCard({
+    required this.name,
+    required this.companyName,
+    required this.approvalStatus,
+    required this.onTap,
+  });
+
+  final String name;
+  final String companyName;
+  final String approvalStatus;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              const CircleAvatar(
+                radius: 26,
+                backgroundColor: Color(0xFFD5F2DE),
+                child: Icon(
+                  Icons.admin_panel_settings,
+                  color: Color(0xFF146236),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Profile',
+                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                        color: const Color(0xFF146236),
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      'Company Admin • $approvalStatus',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      companyName,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              const Icon(Icons.chevron_right),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WebShortcut {
+  const _WebShortcut(this.title, this.icon, this.onTap);
+
+  final String title;
+  final IconData icon;
+  final VoidCallback onTap;
+}
+
+class _WebShortcutGroup extends StatelessWidget {
+  const _WebShortcutGroup({
+    required this.storageKey,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.shortcuts,
+  });
+
+  final String storageKey;
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final List<_WebShortcut> shortcuts;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      clipBehavior: Clip.antiAlias,
+      child: ExpansionTile(
+        key: PageStorageKey<String>(storageKey),
+        leading: Icon(icon, color: const Color(0xFF146236)),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+        subtitle: Text(subtitle),
+        children: [
+          const Divider(height: 1),
+          for (final shortcut in shortcuts)
+            ListTile(
+              leading: Icon(shortcut.icon, color: const Color(0xFF146236)),
+              title: Text(shortcut.title),
+              subtitle: const Text('Open secured Laravel web page'),
+              trailing: const Icon(Icons.open_in_new, size: 20),
+              onTap: shortcut.onTap,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MoreTile extends StatelessWidget {
+  const _MoreTile({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+    this.isDestructive = false,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+  final bool isDestructive;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = isDestructive
+        ? Theme.of(context).colorScheme.error
+        : const Color(0xFF146236);
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: ListTile(
+        minVerticalPadding: 12,
+        leading: Icon(icon, color: color),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+        subtitle: Text(subtitle),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: onTap,
+      ),
+    );
+  }
+}
+
+class _HeaderCard extends StatelessWidget {
+  const _HeaderCard({required this.companyName, required this.onOpenDashboard});
+
+  final String companyName;
   final VoidCallback onOpenDashboard;
-  final VoidCallback onOpenManagement;
-  final VoidCallback onOpenAnnouncements;
 
   @override
   Widget build(BuildContext context) {
@@ -559,12 +898,12 @@ class _HeaderCard extends StatelessWidget {
 
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(10),
+        padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Barangay Admin Dashboard',
+              'Company Admin Dashboard',
               style: theme.textTheme.headlineSmall?.copyWith(
                 fontWeight: FontWeight.w800,
               ),
@@ -579,7 +918,7 @@ class _HeaderCard extends StatelessWidget {
               spacing: 8,
               runSpacing: 8,
               children: [
-                _PillCount(label: barangayName),
+                _PillCount(label: companyName),
                 const _RoleChip(label: 'Read only'),
               ],
             ),
@@ -591,32 +930,6 @@ class _HeaderCard extends StatelessWidget {
               style: FilledButton.styleFrom(
                 minimumSize: const Size.fromHeight(48),
               ),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: onOpenManagement,
-                    icon: const Icon(Icons.settings_outlined),
-                    label: const Text('Manage on Web'),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size.fromHeight(48),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: onOpenAnnouncements,
-                    icon: const Icon(Icons.campaign_outlined),
-                    label: const Text('Announce'),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size.fromHeight(48),
-                    ),
-                  ),
-                ),
-              ],
             ),
           ],
         ),
@@ -871,45 +1184,6 @@ class _FeedbackCard extends StatelessWidget {
   }
 }
 
-class _WebActionButton extends StatelessWidget {
-  const _WebActionButton({
-    required this.label,
-    required this.icon,
-    required this.onPressed,
-  });
-
-  final String label;
-  final IconData icon;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    return FilledButton.tonal(
-      onPressed: onPressed,
-      style: FilledButton.styleFrom(
-        minimumSize: const Size.fromHeight(56),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(icon, size: 20),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              label,
-              textAlign: TextAlign.center,
-              maxLines: 2,
-              overflow: TextOverflow.clip,
-              style: const TextStyle(fontWeight: FontWeight.w700),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class _SectionHeader extends StatelessWidget {
   const _SectionHeader({required this.title, required this.subtitle});
 
@@ -975,6 +1249,7 @@ class _InlineNotice extends StatelessWidget {
         leading: const Icon(Icons.info_outline),
         title: Text(message),
         trailing: IconButton(
+          tooltip: 'Dismiss notice',
           onPressed: onDismiss,
           icon: const Icon(Icons.close),
         ),

@@ -27,10 +27,9 @@ class ApiClient {
     http.Client? client,
     String? baseUrl,
     Duration requestTimeout = const Duration(seconds: 20),
-  })
-    : _client = client,
-      _baseUrl = baseUrl,
-      _requestTimeout = requestTimeout;
+  }) : _client = client,
+       _baseUrl = baseUrl,
+       _requestTimeout = requestTimeout;
 
   static void Function(String message)? onSessionInvalidated;
 
@@ -50,6 +49,14 @@ class ApiClient {
     String? token,
   }) {
     return _send('POST', path, body: body, token: token);
+  }
+
+  Future<ApiResponse> put(
+    String path, {
+    Map<String, dynamic>? body,
+    String? token,
+  }) {
+    return _send('PUT', path, body: body, token: token);
   }
 
   Future<ApiResponse> delete(
@@ -83,6 +90,7 @@ class ApiClient {
           headers: headers,
           body: jsonEncode(body ?? {}),
         ),
+        'PUT' => _http.put(uri, headers: headers, body: jsonEncode(body ?? {})),
         _ => _http.post(uri, headers: headers, body: jsonEncode(body ?? {})),
       }).timeout(_requestTimeout);
     } on SocketException {

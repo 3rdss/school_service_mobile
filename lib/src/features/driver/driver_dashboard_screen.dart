@@ -10,8 +10,11 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 import '../../services/api_client.dart';
 import '../../services/auth_session.dart';
+import '../../shared/widgets/utility_app_bar_accent.dart';
 import '../../widgets/privacy_agreement_action.dart';
 import '../notifications/mobile_notifications_screen.dart';
+import '../student/student_wait_conversation_screen.dart';
+import 'driver_profile_screen.dart';
 import 'driver_qr_validation_screen.dart';
 
 enum DriverLocationState {
@@ -23,6 +26,8 @@ enum DriverLocationState {
   active,
   failed,
 }
+
+enum DriverDestination { home, requests, board, notifications, more }
 
 class DriverDashboardScreen extends StatefulWidget {
   const DriverDashboardScreen({
@@ -41,6 +46,10 @@ class DriverDashboardScreen extends StatefulWidget {
 }
 
 class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
+  DriverDestination _destination = DriverDestination.home;
+  final Set<DriverDestination> _visitedDestinations = {DriverDestination.home};
+  final MobileNotificationsController _notificationsController =
+      MobileNotificationsController();
   DriverDashboardData? _dashboard;
   String? _errorMessage;
   bool _isLoading = true;
@@ -72,6 +81,11 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   void initState() {
     super.initState();
     _loadInitialDashboard();
+    _startSnapshotTimer();
+  }
+
+  void _startSnapshotTimer() {
+    _snapshotTimer?.cancel();
     _snapshotTimer = Timer.periodic(
       const Duration(seconds: 8),
       (_) => _pollSnapshot(),
@@ -83,6 +97,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     _snapshotTimer?.cancel();
     _locationRestartTimer?.cancel();
     _stopLocationLoop();
+    _notificationsController.dispose();
     super.dispose();
   }
 
@@ -223,6 +238,12 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       return;
     }
 
+    final locationReady = await _confirmLocationReadyForTripStart();
+    if (!locationReady || !mounted) {
+      if (mounted) await _showLocationRequiredDialog();
+      return;
+    }
+
     final result = await showDialog<_StartTripResult>(
       context: context,
       builder: (context) => _StartTripDialog(
@@ -271,6 +292,59 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       if (mounted) {
         setState(() => _isRefreshing = false);
       }
+    }
+  }
+
+  Future<void> _showLocationRequiredDialog() {
+    return showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Location required'),
+        content: const Text(
+          'Turn on device Location/GPS and allow location access, then tap Start Trip again.',
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<bool> _confirmLocationReadyForTripStart() async {
+    final permissionReady = await _ensureLocationPermission();
+    if (!permissionReady || !mounted) return false;
+
+    setState(() {
+      _locationState = DriverLocationState.updating;
+      _locationMessage = 'Checking current GPS before starting the trip...';
+    });
+    try {
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 12),
+        ),
+      );
+      if (!mounted) return false;
+      setState(() {
+        _lastDriverPosition = position;
+        _locationState = DriverLocationState.updating;
+        _locationMessage =
+            'Location is ready. Live tracking will start with the trip.';
+      });
+      return true;
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _locationState = DriverLocationState.failed;
+          _locationMessage =
+              'Current GPS could not be confirmed. Check device Location, then try Start Trip again.';
+        });
+      }
+      return false;
     }
   }
 
@@ -505,20 +579,25 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     });
   }
 
-  Future<void> _markDone(DriverWaitingState waitingState) async {
-    await _runWaitingAction(waitingState.id, () async {
-      final response = await widget.apiClient.post(
-        '/driver/waiting-states/${waitingState.id}/done',
-        token: widget.session.token,
-      );
-
-      if (!response.isOk) {
-        throw DriverDashboardException(response.message);
-      }
-
-      _showMessage('Request marked done.');
-      await _refreshSnapshotAfterAction();
-    });
+  Future<void> _openWaitConversation(DriverWaitingState waitingState) async {
+    _snapshotTimer?.cancel();
+    _snapshotTimer = null;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => StudentWaitConversationScreen(
+          session: widget.session,
+          apiClient: widget.apiClient,
+          waitingStateId: waitingState.id,
+          busName: _dashboard?.assignedBus?.busName ?? 'Assigned Bus',
+          pickupPointName: waitingState.pickupPointName,
+          apiRole: 'driver',
+          title: waitingState.studentName,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    _startSnapshotTimer();
+    await _pollSnapshot();
   }
 
   Future<void> _runWaitingAction(
@@ -976,14 +1055,6 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     );
   }
 
-  void _openNotificationsScreen() {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => MobileNotificationsScreen(session: widget.session),
-      ),
-    );
-  }
-
   void _logout() {
     _locationUpdatesEnabled = false;
     _stopLocationLoop();
@@ -1015,136 +1086,769 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     ).showSnackBar(SnackBar(content: Text(message)));
   }
 
+  void _selectDestination(int index) {
+    final next = DriverDestination.values[index];
+    if (next == _destination) {
+      return;
+    }
+
+    setState(() {
+      _destination = next;
+      _visitedDestinations.add(next);
+    });
+  }
+
+  void _returnHome() {
+    if (_destination == DriverDestination.home) {
+      return;
+    }
+    setState(() => _destination = DriverDestination.home);
+  }
+
+  String get _pageTitle => switch (_destination) {
+    DriverDestination.home => 'Driver Dashboard',
+    DriverDestination.requests => 'Pickup Requests',
+    DriverDestination.board => 'Student Boarding',
+    DriverDestination.notifications => 'Notifications',
+    DriverDestination.more => 'More',
+  };
+
+  List<Widget> _destinationPages(DriverDashboardData dashboard) {
+    return [
+      _DriverDestinationList(
+        children: [
+          _DriverHeader(data: dashboard),
+          const SizedBox(height: 16),
+          _DriverStatusCard(
+            data: dashboard,
+            liveOperationalStatus: _liveOperationalStatus,
+          ),
+          const SizedBox(height: 16),
+          _AssignedBusCard(bus: dashboard.assignedBus),
+          const SizedBox(height: 16),
+          _TripControlCard(
+            data: dashboard,
+            isBusy: _isRefreshing,
+            isDepartingForBarangayRoute: _isDepartingForBarangayRoute,
+            departedReturnTripIds: _departedReturnTripIds,
+            onStartTrip: _startTrip,
+            onEndTrip: _endTrip,
+            onDepartForBarangayRoute: _departForBarangayRoute,
+            onCorrectDirection: _correctTripDirection,
+          ),
+          const SizedBox(height: 16),
+          _LocationStatusCard(
+            hasActiveTrip: dashboard.activeTrip != null,
+            state: _locationState,
+            message: _locationMessage,
+            lastUpdatedAt: _lastLocationUpdatedAt,
+            speedKmh: _lastSpeedKmh,
+            activeTripId: dashboard.activeTrip?.id,
+            activeTripDirectionValue: dashboard.activeTrip?.tripDirectionValue,
+            driverPosition: _lastDriverPosition,
+            pickupPoints: dashboard.snapshot.pickupPoints,
+            activeWaitingStates: dashboard.snapshot.activeWaitingStates,
+            assignedBus: dashboard.assignedBus,
+            arrivedPickupPointId: _lastArrivedPickupPointId,
+            pickupInfoWindowRequestId: _pickupInfoWindowRequestId,
+            isUpdating: _locationUpdateInFlight,
+            onEnable: _enableLocationUpdates,
+          ),
+        ],
+      ),
+      _DriverDestinationList(
+        children: [
+          _DriverDestinationIntro(
+            icon: Icons.front_hand_outlined,
+            title: 'Pickup Requests',
+            message:
+                'Review active Wait Request and I\'m Here updates for this Bus and Trip.',
+            count: dashboard.snapshot.totalActiveCount,
+          ),
+          const SizedBox(height: 16),
+          _WaitingSnapshotCard(
+            snapshot: dashboard.snapshot,
+            actionIds: _actionIds,
+            onRespond: _respondToWaitingState,
+            onOpenConversation: _openWaitConversation,
+          ),
+        ],
+      ),
+      _DriverDestinationList(
+        children: [
+          const _DriverDestinationIntro(
+            icon: Icons.how_to_reg_outlined,
+            title: 'Student Boarding',
+            message:
+                'Use the existing QR process for boarding. The non-QR option remains a fallback.',
+          ),
+          const SizedBox(height: 16),
+          _QrValidationEntryCard(
+            hasActiveTrip: dashboard.activeTrip != null,
+            hasAssignedBus: dashboard.assignedBus != null,
+            onOpen: _openQrValidationScreen,
+          ),
+          const SizedBox(height: 16),
+          _NonQrFallbackBoardingCard(
+            hasActiveTrip: dashboard.activeTrip != null,
+            hasAssignedBus: dashboard.assignedBus != null,
+            onOpen: _openNonQrFallbackDialog,
+          ),
+          const SizedBox(height: 16),
+          _RecentBoardingCard(logs: dashboard.recentBoardingLogs),
+        ],
+      ),
+      _visitedDestinations.contains(DriverDestination.notifications)
+          ? MobileNotificationsScreen(
+              key: const PageStorageKey('driver-notifications'),
+              session: widget.session,
+              apiClient: widget.apiClient,
+              embedded: true,
+              controller: _notificationsController,
+            )
+          : const SizedBox.shrink(),
+      _DriverMoreDestination(
+        session: widget.session,
+        driver: dashboard.driver,
+        assignedBus: dashboard.assignedBus,
+        schedules: dashboard.visibleSchedules,
+        announcements: dashboard.announcements,
+        onLogout: _logout,
+        apiClient: widget.apiClient,
+      ),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final baseTheme = Theme.of(context);
+    return Theme(
+      data: baseTheme.copyWith(
+        scaffoldBackgroundColor: const Color(0xFFF5FAF6),
+        appBarTheme: baseTheme.appBarTheme.copyWith(
+          backgroundColor: const Color(0xFFF5FAF6),
+          foregroundColor: const Color(0xFF173C27),
+          surfaceTintColor: Colors.transparent,
+        ),
+        navigationBarTheme: NavigationBarThemeData(
+          backgroundColor: const Color(0xFFFBFDFB),
+          indicatorColor: const Color(0xFFD5F2DE),
+          labelTextStyle: WidgetStateProperty.resolveWith((states) {
+            return TextStyle(
+              color: states.contains(WidgetState.selected)
+                  ? const Color(0xFF146236)
+                  : const Color(0xFF405448),
+              fontSize: 11,
+              fontWeight: states.contains(WidgetState.selected)
+                  ? FontWeight.w800
+                  : FontWeight.w600,
+            );
+          }),
+        ),
+      ),
+      child: PopScope(
+        canPop: _destination == DriverDestination.home,
+        onPopInvokedWithResult: (didPop, result) {
+          if (!didPop) {
+            _returnHome();
+          }
+        },
+        child: Scaffold(
+          appBar: AppBar(
+            title: Text(_pageTitle),
+            actions: [
+              if (_destination == DriverDestination.notifications)
+                ListenableBuilder(
+                  listenable: _notificationsController,
+                  builder: (context, child) => IconButton(
+                    tooltip: 'Refresh',
+                    onPressed: _notificationsController.canRefresh
+                        ? _notificationsController.refresh
+                        : null,
+                    icon: UtilityRefreshIcon(
+                      isRefreshing: _notificationsController.isRefreshing,
+                    ),
+                  ),
+                )
+              else if (_destination != DriverDestination.more)
+                IconButton(
+                  tooltip: 'Refresh',
+                  onPressed: _isRefreshing ? null : _refresh,
+                  icon: _isRefreshing
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.refresh),
+                ),
+            ],
+          ),
+          body: SafeArea(
+            top: false,
+            child: Builder(
+              builder: (context) {
+                final dashboard = _dashboard;
+                if (_isLoading && dashboard == null) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (dashboard == null) {
+                  return _DriverDashboardError(
+                    message:
+                        _errorMessage ??
+                        'No driver dashboard data was returned.',
+                    onRetry: _loadInitialDashboard,
+                  );
+                }
+                return Stack(
+                  children: [
+                    IndexedStack(
+                      index: _destination.index,
+                      children: _destinationPages(dashboard),
+                    ),
+                    if (_isRefreshing && _destination == DriverDestination.home)
+                      const Positioned(
+                        left: 0,
+                        right: 0,
+                        top: 0,
+                        child: LinearProgressIndicator(),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ),
+          bottomNavigationBar: SafeArea(
+            top: false,
+            child: NavigationBar(
+              selectedIndex: _destination.index,
+              onDestinationSelected: _selectDestination,
+              labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+              destinations: const [
+                NavigationDestination(
+                  icon: Icon(Icons.home_outlined),
+                  selectedIcon: Icon(Icons.home),
+                  label: 'Home',
+                  tooltip: 'Driver home',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.front_hand_outlined),
+                  selectedIcon: Icon(Icons.front_hand),
+                  label: 'Requests',
+                  tooltip: 'Pickup requests',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.how_to_reg_outlined),
+                  selectedIcon: Icon(Icons.how_to_reg),
+                  label: 'Board',
+                  tooltip: 'Student boarding',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.notifications_outlined),
+                  selectedIcon: Icon(Icons.notifications),
+                  label: 'Notifs',
+                  tooltip: 'Notifications',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.more_horiz),
+                  selectedIcon: Icon(Icons.more),
+                  label: 'More',
+                  tooltip: 'More driver options',
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DriverDestinationList extends StatelessWidget {
+  const _DriverDestinationList({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return RefreshIndicator(
+      onRefresh: () async {
+        final state = context
+            .findAncestorStateOfType<_DriverDashboardScreenState>();
+        await state?._refresh();
+      },
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+        children: children,
+      ),
+    );
+  }
+}
+
+class _DriverDestinationIntro extends StatelessWidget {
+  const _DriverDestinationIntro({
+    required this.icon,
+    required this.title,
+    required this.message,
+    this.count,
+  });
+
+  final IconData icon;
+  final String title;
+  final String message;
+  final int? count;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      color: const Color(0xFFE7F6EC),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: const Color(0xFFD5F2DE),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Icon(icon, color: const Color(0xFF146236)),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          title,
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                      if (count != null)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF146236),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '$count active',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(message),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DriverMoreDestination extends StatelessWidget {
+  const _DriverMoreDestination({
+    required this.session,
+    required this.driver,
+    required this.assignedBus,
+    required this.schedules,
+    required this.announcements,
+    required this.onLogout,
+    required this.apiClient,
+  });
+
+  final AuthSessionData session;
+  final DriverSummary? driver;
+  final DriverBusSummary? assignedBus;
+  final List<DriverScheduleSummary> schedules;
+  final List<DriverAnnouncementSummary> announcements;
+  final VoidCallback onLogout;
+  final ApiClient apiClient;
+
+  Future<void> _confirmLogout(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Log out?'),
+        content: const Text(
+          'Active location updates on this device will stop when you log out.',
+        ),
+        actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+        actions: [
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(context).colorScheme.error,
+                foregroundColor: Theme.of(context).colorScheme.onError,
+              ),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Log Out'),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true) {
+      onLogout();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+      children: [
+        Card(
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => DriverProfileScreen(
+                  session: session,
+                  initialBusName: assignedBus?.busName ?? '',
+                  initialRouteName: assignedBus?.routeName ?? '',
+                  apiClient: apiClient,
+                ),
+              ),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  const CircleAvatar(
+                    radius: 26,
+                    backgroundColor: Color(0xFFD5F2DE),
+                    child: Icon(Icons.badge_outlined, color: Color(0xFF146236)),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          driver?.fullName ?? session.name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w800),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          assignedBus == null
+                              ? 'Driver account - No assigned Bus'
+                              : 'Driver - ${assignedBus!.busName}',
+                        ),
+                        Text(
+                          driver?.isActive == true
+                              ? 'Active account'
+                              : 'Inactive account',
+                          style: TextStyle(color: Colors.grey.shade700),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  const Icon(Icons.chevron_right),
+                ],
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        _DriverMoreNavigationTile(
+          icon: Icons.calendar_month_outlined,
+          title: 'Schedules',
+          subtitle: schedules.isEmpty
+              ? 'No schedules are visible yet.'
+              : '${schedules.length} ${schedules.length == 1 ? 'schedule' : 'schedules'} available',
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => _DriverSchedulesScreen(
+                session: session,
+                apiClient: apiClient,
+                initialSchedules: schedules,
+              ),
+            ),
+          ),
+        ),
+        _DriverMoreNavigationTile(
+          icon: Icons.campaign_outlined,
+          title: 'Announcements',
+          subtitle: announcements.isEmpty
+              ? 'No active announcements.'
+              : '${announcements.length} active ${announcements.length == 1 ? 'announcement' : 'announcements'}',
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => _DriverAnnouncementsScreen(
+                session: session,
+                apiClient: apiClient,
+                initialAnnouncements: announcements,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          child: ListTile(
+            minVerticalPadding: 12,
+            leading: const Icon(
+              Icons.privacy_tip_outlined,
+              color: Color(0xFF146236),
+            ),
+            title: const Text(
+              'Privacy',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+            subtitle: const Text('Open the Privacy Notice & User Agreement.'),
+            trailing: const Icon(Icons.open_in_new),
+            onTap: () => PrivacyAgreementAction.open(context),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Card(
+          child: ListTile(
+            minVerticalPadding: 12,
+            leading: Icon(
+              Icons.logout,
+              color: Theme.of(context).colorScheme.error,
+            ),
+            title: const Text(
+              'Log Out',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+            subtitle: const Text('End this session on this device.'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _confirmLogout(context),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _DriverMoreNavigationTile extends StatelessWidget {
+  const _DriverMoreNavigationTile({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: ListTile(
+        minVerticalPadding: 12,
+        leading: Icon(icon, color: const Color(0xFF146236)),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+        subtitle: Text(subtitle),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: onTap,
+      ),
+    );
+  }
+}
+
+class _DriverSchedulesScreen extends StatefulWidget {
+  const _DriverSchedulesScreen({
+    required this.session,
+    required this.apiClient,
+    required this.initialSchedules,
+  });
+
+  final AuthSessionData session;
+  final ApiClient apiClient;
+  final List<DriverScheduleSummary> initialSchedules;
+
+  @override
+  State<_DriverSchedulesScreen> createState() => _DriverSchedulesScreenState();
+}
+
+class _DriverSchedulesScreenState extends State<_DriverSchedulesScreen> {
+  late List<DriverScheduleSummary> _schedules;
+  bool _isRefreshing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _schedules = widget.initialSchedules;
+  }
+
+  Future<void> _refresh() async {
+    if (_isRefreshing) {
+      return;
+    }
+    setState(() => _isRefreshing = true);
+    try {
+      final response = await widget.apiClient.get(
+        '/driver/dashboard',
+        token: widget.session.token,
+      );
+      if (!response.isOk) {
+        throw DriverDashboardException(response.message);
+      }
+      final dashboard = DriverDashboardData.fromJson(response.body);
+      if (mounted) {
+        setState(() => _schedules = dashboard.visibleSchedules);
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(content: Text('Unable to refresh schedules.')),
+          );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isRefreshing = false);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Driver Dashboard'),
+        title: const Text('Schedules'),
+        bottom: utilityAppBarAccent,
         actions: [
           IconButton(
             tooltip: 'Refresh',
             onPressed: _isRefreshing ? null : _refresh,
-            icon: _isRefreshing
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.refresh),
+            icon: UtilityRefreshIcon(isRefreshing: _isRefreshing),
           ),
-          IconButton(
-            tooltip: 'Notifications',
-            onPressed: _openNotificationsScreen,
-            icon: const Icon(Icons.notifications_outlined),
-          ),
-          PrivacyAgreementAction(onLogout: _logout),
         ],
       ),
       body: SafeArea(
-        child: Builder(
-          builder: (context) {
-            final dashboard = _dashboard;
+        child: RefreshIndicator(
+          onRefresh: _refresh,
+          child: ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+            children: [_ScheduleCard(schedules: _schedules, showAll: true)],
+          ),
+        ),
+      ),
+    );
+  }
+}
 
-            if (_isLoading && dashboard == null) {
-              return const Center(child: CircularProgressIndicator());
-            }
+class _DriverAnnouncementsScreen extends StatefulWidget {
+  const _DriverAnnouncementsScreen({
+    required this.session,
+    required this.apiClient,
+    required this.initialAnnouncements,
+  });
 
-            if (dashboard == null) {
-              return _DriverDashboardError(
-                message:
-                    _errorMessage ?? 'No driver dashboard data was returned.',
-                onRetry: _loadInitialDashboard,
-              );
-            }
+  final AuthSessionData session;
+  final ApiClient apiClient;
+  final List<DriverAnnouncementSummary> initialAnnouncements;
 
-            return Stack(
-              children: [
-                RefreshIndicator(
-                  onRefresh: _refresh,
-                  child: ListView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    padding: const EdgeInsets.all(20),
-                    children: [
-                      _DriverHeader(data: dashboard),
-                      const SizedBox(height: 16),
-                      _DriverStatusCard(
-                        data: dashboard,
-                        liveOperationalStatus: _liveOperationalStatus,
-                      ),
-                      const SizedBox(height: 16),
-                      _AssignedBusCard(bus: dashboard.assignedBus),
-                      const SizedBox(height: 16),
-                      _TripControlCard(
-                        data: dashboard,
-                        isBusy: _isRefreshing,
-                        isDepartingForBarangayRoute:
-                            _isDepartingForBarangayRoute,
-                        departedReturnTripIds: _departedReturnTripIds,
-                        onStartTrip: _startTrip,
-                        onEndTrip: _endTrip,
-                        onDepartForBarangayRoute: _departForBarangayRoute,
-                        onCorrectDirection: _correctTripDirection,
-                      ),
-                      const SizedBox(height: 16),
-                      _LocationStatusCard(
-                        hasActiveTrip: dashboard.activeTrip != null,
-                        state: _locationState,
-                        message: _locationMessage,
-                        lastUpdatedAt: _lastLocationUpdatedAt,
-                        speedKmh: _lastSpeedKmh,
-                        activeTripId: dashboard.activeTrip?.id,
-                        activeTripDirectionValue:
-                            dashboard.activeTrip?.tripDirectionValue,
-                        driverPosition: _lastDriverPosition,
-                        pickupPoints: dashboard.snapshot.pickupPoints,
-                        activeWaitingStates:
-                            dashboard.snapshot.activeWaitingStates,
-                        assignedBus: dashboard.assignedBus,
-                        arrivedPickupPointId: _lastArrivedPickupPointId,
-                        pickupInfoWindowRequestId: _pickupInfoWindowRequestId,
-                        isUpdating: _locationUpdateInFlight,
-                        onEnable: _enableLocationUpdates,
-                      ),
-                      const SizedBox(height: 16),
-                      _QrValidationEntryCard(
-                        hasActiveTrip: dashboard.activeTrip != null,
-                        hasAssignedBus: dashboard.assignedBus != null,
-                        onOpen: _openQrValidationScreen,
-                      ),
-                      const SizedBox(height: 16),
-                      _NonQrFallbackBoardingCard(
-                        hasActiveTrip: dashboard.activeTrip != null,
-                        hasAssignedBus: dashboard.assignedBus != null,
-                        onOpen: _openNonQrFallbackDialog,
-                      ),
-                      const SizedBox(height: 16),
-                      _WaitingSnapshotCard(
-                        snapshot: dashboard.snapshot,
-                        actionIds: _actionIds,
-                        onRespond: _respondToWaitingState,
-                        onDone: _markDone,
-                      ),
-                      const SizedBox(height: 16),
-                      _RecentBoardingCard(logs: dashboard.recentBoardingLogs),
-                      const SizedBox(height: 16),
-                      _ScheduleCard(schedules: dashboard.visibleSchedules),
-                      const SizedBox(height: 16),
-                      _AnnouncementsCard(
-                        announcements: dashboard.announcements,
-                      ),
-                    ],
-                  ),
-                ),
-                if (_isRefreshing)
-                  const Positioned(
-                    left: 0,
-                    right: 0,
-                    top: 0,
-                    child: LinearProgressIndicator(),
-                  ),
-              ],
-            );
-          },
+  @override
+  State<_DriverAnnouncementsScreen> createState() =>
+      _DriverAnnouncementsScreenState();
+}
+
+class _DriverAnnouncementsScreenState
+    extends State<_DriverAnnouncementsScreen> {
+  late List<DriverAnnouncementSummary> _announcements;
+  bool _isRefreshing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _announcements = widget.initialAnnouncements;
+  }
+
+  Future<void> _refresh() async {
+    if (_isRefreshing) {
+      return;
+    }
+    setState(() => _isRefreshing = true);
+    try {
+      final response = await widget.apiClient.get(
+        '/driver/dashboard',
+        token: widget.session.token,
+      );
+      if (!response.isOk) {
+        throw DriverDashboardException(response.message);
+      }
+      final dashboard = DriverDashboardData.fromJson(response.body);
+      if (mounted) {
+        setState(() => _announcements = dashboard.announcements);
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(content: Text('Unable to refresh announcements.')),
+          );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isRefreshing = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Announcements'),
+        bottom: utilityAppBarAccent,
+        actions: [
+          IconButton(
+            tooltip: 'Refresh',
+            onPressed: _isRefreshing ? null : _refresh,
+            icon: UtilityRefreshIcon(isRefreshing: _isRefreshing),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: RefreshIndicator(
+          onRefresh: _refresh,
+          child: ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+            children: [_AnnouncementsCard(announcements: _announcements)],
+          ),
         ),
       ),
     );
@@ -1244,7 +1948,15 @@ class DriverDashboardData {
       dashboard: dashboard.copyWithTrip(update.activeTrip),
       assignedBus: nextAssignedBus,
       activeTrip: update.activeTrip,
-      directionCorrection: directionCorrection,
+      directionCorrection:
+          update.snapshot.activeTripBoardingCount > 0 ||
+              update.snapshot.activeWaitingStates.isNotEmpty
+          ? const DriverDirectionCorrection(
+              allowed: false,
+              message:
+                  'Direction cannot be changed because trip activity has already started. End the trip and start a new one with the correct direction.',
+            )
+          : directionCorrection,
       tripDirectionSuggestion: tripDirectionSuggestion,
       snapshot: update.snapshot,
       recentBoardingLogs: recentBoardingLogs,
@@ -1555,6 +2267,7 @@ class DriverWaitingState {
     required this.requestedAt,
     required this.driverResponse,
     required this.isActive,
+    required this.unreadMessageCount,
   });
 
   final int id;
@@ -1566,6 +2279,7 @@ class DriverWaitingState {
   final String requestedAt;
   final String driverResponse;
   final bool isActive;
+  final int unreadMessageCount;
 
   bool get canRespond {
     return actionType == 'wait_request' && driverResponse.isEmpty && isActive;
@@ -1588,6 +2302,7 @@ class DriverWaitingState {
       requestedAt: _dateLabel(json['requested_at']),
       driverResponse: _string(json['driver_response']),
       isActive: json['is_active'] == true,
+      unreadMessageCount: _int(json['unread_message_count']),
     );
   }
 }
@@ -1848,23 +2563,91 @@ class _DriverHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Welcome, ${data.driver?.fullName ?? 'Driver'}',
-          style: Theme.of(
-            context,
-          ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
+    final hasActiveTrip = data.activeTrip != null;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFF0F5A37), Color(0xFF146B40)],
         ),
-        const SizedBox(height: 6),
-        Text(
-          data.assignedBus == null
-              ? 'No assigned bus yet.'
-              : '${data.assignedBus!.busName} - ${data.assignedBus!.routeName}',
-          style: TextStyle(color: Colors.grey.shade700),
-        ),
-      ],
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x24145A36),
+            blurRadius: 14,
+            offset: Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          const CircleAvatar(
+            radius: 25,
+            backgroundColor: Color(0x33FFFFFF),
+            child: Icon(Icons.badge_outlined, color: Colors.white),
+          ),
+          const SizedBox(width: 13),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Good day,',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.78),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  data.driver?.fullName ?? 'Driver',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 7),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 4,
+                    ),
+                    child: Text(
+                      hasActiveTrip ? 'Active Trip' : 'No Active Trip',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  data.assignedBus == null
+                      ? 'No assigned Bus yet'
+                      : '${data.assignedBus!.busName} - ${data.assignedBus!.routeName}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Color(0xFFD8F5E2),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -3786,59 +4569,64 @@ bool get _canRenderDriverGoogleMap {
 }
 
 Future<BitmapDescriptor> _createBusMarkerIcon() async {
-  const markerWidth = 42.0;
+  const markerWidth = 44.0;
   const markerHeight = 42.0;
-  const busBody = Rect.fromLTWH(4, 6, 34, 26);
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder);
-
   final shadowPaint = Paint()
     ..color = const Color(0x3D000000)
-    ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4);
-  canvas.drawOval(const Rect.fromLTWH(8, 34, 26, 6), shadowPaint);
+    ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2);
+  canvas.drawOval(const Rect.fromLTWH(5, 34, 35, 5), shadowPaint);
 
-  final outlinePaint = Paint()..color = const Color(0xFF6D3F00);
-  canvas.drawRRect(
-    RRect.fromRectAndRadius(busBody.inflate(1.5), const Radius.circular(7)),
-    outlinePaint,
-  );
-
-  final bodyPaint = Paint()..color = const Color(0xFFFFB300);
-  canvas.drawRRect(
-    RRect.fromRectAndRadius(busBody, const Radius.circular(6)),
-    bodyPaint,
-  );
-
-  final windshieldPaint = Paint()..color = const Color(0xFFFFF8E1);
+  final busPaint = Paint()..color = const Color(0xFFFFB300);
   canvas.drawRRect(
     RRect.fromRectAndRadius(
-      const Rect.fromLTWH(8, 10, 26, 9),
+      const Rect.fromLTWH(3, 8, 35, 25),
+      const Radius.circular(5),
+    ),
+    busPaint,
+  );
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(
+      const Rect.fromLTWH(35, 17, 7, 16),
       const Radius.circular(3),
     ),
-    windshieldPaint,
+    busPaint,
   );
 
-  final dividerPaint = Paint()
-    ..color = const Color(0xFF6D3F00)
-    ..strokeWidth = 1.2;
-  canvas.drawLine(const Offset(21, 10), const Offset(21, 19), dividerPaint);
-
-  final signPaint = Paint()..color = const Color(0xFFFFFFFF);
+  final windowPaint = Paint()..color = const Color(0xFFEAF7FA);
+  for (final left in <double>[7, 15, 23]) {
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(left, 12, 6, 8),
+        const Radius.circular(1.5),
+      ),
+      windowPaint,
+    );
+  }
   canvas.drawRRect(
     RRect.fromRectAndRadius(
-      const Rect.fromLTWH(11, 22, 20, 4),
-      const Radius.circular(2),
+      const Rect.fromLTWH(31, 12, 5, 8),
+      const Radius.circular(1.5),
     ),
-    signPaint,
+    windowPaint,
+  );
+  canvas.drawRect(
+    const Rect.fromLTWH(4, 23, 37, 2),
+    Paint()..color = const Color(0xFF5E4300),
+  );
+  canvas.drawCircle(
+    const Offset(40, 27),
+    1.8,
+    Paint()..color = const Color(0xFFFFF3B0),
   );
 
-  final wheelPaint = Paint()..color = const Color(0xFF263238);
-  canvas.drawCircle(const Offset(13, 34), 4.8, wheelPaint);
-  canvas.drawCircle(const Offset(29, 34), 4.8, wheelPaint);
-
-  final hubPaint = Paint()..color = const Color(0xFFCFD8DC);
-  canvas.drawCircle(const Offset(13, 34), 1.7, hubPaint);
-  canvas.drawCircle(const Offset(29, 34), 1.7, hubPaint);
+  final wheelPaint = Paint()..color = const Color(0xFF26352C);
+  canvas.drawCircle(const Offset(12, 33), 4, wheelPaint);
+  canvas.drawCircle(const Offset(34, 33), 4, wheelPaint);
+  final hubPaint = Paint()..color = const Color(0xFFB7C2BB);
+  canvas.drawCircle(const Offset(12, 33), 1.7, hubPaint);
+  canvas.drawCircle(const Offset(34, 33), 1.7, hubPaint);
 
   final picture = recorder.endRecording();
   final image = await picture.toImage(
@@ -4529,14 +5317,14 @@ class _WaitingSnapshotCard extends StatelessWidget {
     required this.snapshot,
     required this.actionIds,
     required this.onRespond,
-    required this.onDone,
+    required this.onOpenConversation,
   });
 
   final DriverWaitingSnapshot snapshot;
   final Set<int> actionIds;
   final void Function(DriverWaitingState waitingState, String response)
   onRespond;
-  final void Function(DriverWaitingState waitingState) onDone;
+  final void Function(DriverWaitingState waitingState) onOpenConversation;
 
   @override
   Widget build(BuildContext context) {
@@ -4592,7 +5380,7 @@ class _WaitingSnapshotCard extends StatelessWidget {
               waitingState: waitingState,
               isBusy: actionIds.contains(waitingState.id),
               onRespond: onRespond,
-              onDone: onDone,
+              onOpenConversation: onOpenConversation,
             ),
       ],
     );
@@ -4604,18 +5392,20 @@ class _WaitingStateTile extends StatelessWidget {
     required this.waitingState,
     required this.isBusy,
     required this.onRespond,
-    required this.onDone,
+    required this.onOpenConversation,
   });
 
   final DriverWaitingState waitingState;
   final bool isBusy;
   final void Function(DriverWaitingState waitingState, String response)
   onRespond;
-  final void Function(DriverWaitingState waitingState) onDone;
+  final void Function(DriverWaitingState waitingState) onOpenConversation;
 
   @override
   Widget build(BuildContext context) {
-    final responseLabel = _driverResponseLabel(waitingState.driverResponse);
+    final responseLabel = waitingState.actionType == 'im_here'
+        ? 'At pickup point'
+        : _driverResponseLabel(waitingState.driverResponse);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -4634,6 +5424,7 @@ class _WaitingStateTile extends StatelessWidget {
                 waitingState.actionType == 'wait_request'
                     ? Icons.front_hand_outlined
                     : Icons.location_on_outlined,
+                size: 30,
                 color: waitingState.actionType == 'wait_request'
                     ? Colors.orange.shade800
                     : Colors.blue.shade700,
@@ -4673,17 +5464,23 @@ class _WaitingStateTile extends StatelessWidget {
                 onWaitTen: () => onRespond(waitingState, 'wait_10_minutes'),
                 onCannotWait: () => onRespond(waitingState, 'cannot_wait'),
               ),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.tonalIcon(
-                onPressed: waitingState.isActive
-                    ? () => onDone(waitingState)
-                    : null,
-                icon: const Icon(Icons.check_circle_outline),
-                label: const Text('Mark Done'),
+            if (waitingState.actionType == 'wait_request') ...[
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.tonalIcon(
+                  onPressed: waitingState.isActive
+                      ? () => onOpenConversation(waitingState)
+                      : null,
+                  icon: const Icon(Icons.chat_bubble_outline),
+                  label: Text(
+                    waitingState.unreadMessageCount > 0
+                        ? 'Messages (${waitingState.unreadMessageCount})'
+                        : 'Messages',
+                  ),
+                ),
               ),
-            ),
+            ],
           ],
         ],
       ),
@@ -4704,6 +5501,7 @@ class _PickupSummaryExpansion extends StatelessWidget {
     return Theme(
       data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
       child: ExpansionTile(
+        key: const PageStorageKey<String>('driver-pickup-summary'),
         tilePadding: EdgeInsets.zero,
         childrenPadding: EdgeInsets.zero,
         leading: const Icon(Icons.pin_drop_outlined, size: 20),
@@ -4778,7 +5576,7 @@ class _WaitingResponseActions extends StatelessWidget {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        if (constraints.maxWidth < 420) {
+        if (constraints.maxWidth < 300) {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -4817,7 +5615,7 @@ class _FixedActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(width: double.infinity, height: 48, child: child);
+    return SizedBox(width: double.infinity, height: 44, child: child);
   }
 }
 
@@ -4853,9 +5651,10 @@ class _RecentBoardingCard extends StatelessWidget {
 }
 
 class _ScheduleCard extends StatelessWidget {
-  const _ScheduleCard({required this.schedules});
+  const _ScheduleCard({required this.schedules, this.showAll = false});
 
   final List<DriverScheduleSummary> schedules;
+  final bool showAll;
 
   @override
   Widget build(BuildContext context) {
@@ -4871,7 +5670,7 @@ class _ScheduleCard extends StatelessWidget {
       title: 'Schedules',
       icon: Icons.calendar_month_outlined,
       children: [
-        for (final schedule in schedules.take(4))
+        for (final schedule in showAll ? schedules : schedules.take(4))
           _ListTileSummary(
             title: schedule.scheduleName,
             subtitle:
@@ -4982,11 +5781,11 @@ class _StartTripDialogState extends State<_StartTripDialog> {
                 items: const [
                   DropdownMenuItem(
                     value: 'outbound',
-                    child: Text('Morning Pickup'),
+                    child: Text('Morning Trip'),
                   ),
                   DropdownMenuItem(
                     value: 'return',
-                    child: Text('Afternoon Return'),
+                    child: Text('Afternoon Trip'),
                   ),
                 ],
                 onChanged: (value) {

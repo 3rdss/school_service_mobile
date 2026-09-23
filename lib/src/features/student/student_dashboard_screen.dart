@@ -11,8 +11,10 @@ import '../../services/auth_session.dart';
 import '../../widgets/privacy_agreement_action.dart';
 import '../notifications/mobile_notifications_screen.dart';
 import 'student_feedback_screen.dart';
+import 'student_bus_selection_controller.dart';
 import 'student_live_tracking_screen.dart';
 import 'student_qr_screen.dart';
+import 'student_wait_conversation_screen.dart';
 
 class StudentDashboardScreen extends StatefulWidget {
   const StudentDashboardScreen({
@@ -20,17 +22,24 @@ class StudentDashboardScreen extends StatefulWidget {
     required this.session,
     required this.onLogout,
     this.apiClient = const ApiClient(),
+    this.embeddedInNavigationShell = false,
+    this.onOpenTracking,
+    this.busSelection,
   });
 
   final AuthSessionData session;
   final VoidCallback onLogout;
   final ApiClient apiClient;
+  final bool embeddedInNavigationShell;
+  final VoidCallback? onOpenTracking;
+  final StudentBusSelectionController? busSelection;
 
   @override
   State<StudentDashboardScreen> createState() => _StudentDashboardScreenState();
 }
 
-class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
+class _StudentDashboardScreenState extends State<StudentDashboardScreen>
+    with WidgetsBindingObserver {
   StudentDashboardData? _dashboard;
   RouteDetailData? _routeDetail;
   String? _errorMessage;
@@ -52,6 +61,8 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    widget.busSelection?.addListener(_handleSharedBusSelection);
     _loadDismissedCannotWaitKeys();
     _loadInitialDashboard();
     _waitingStatusTimer = Timer.periodic(
@@ -62,8 +73,17 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    widget.busSelection?.removeListener(_handleSharedBusSelection);
     _waitingStatusTimer?.cancel();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_pollWaitingStatus());
+    }
   }
 
   Future<StudentDashboardData> _loadDashboard() async {
@@ -110,6 +130,32 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   Future<void> _clearSavedSelectedBusId() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_selectedBusPrefsKey);
+  }
+
+  Future<void> _syncSelectedBusId(int? busId) async {
+    try {
+      final response = await widget.apiClient.put(
+        '/student/selected-bus',
+        token: widget.session.token,
+        body: {'bus_id': busId},
+      );
+      if (!response.isOk) {
+        throw StudentDashboardException(response.message);
+      }
+    } catch (_) {
+      if (mounted) {
+        _showMessage(
+          'The Bus changed on this device, but it could not be synced for Parent tracking. Pull to refresh and try again.',
+        );
+      }
+    }
+  }
+
+  Future<void> _syncSelectedBusAndRefreshActions(int? busId) async {
+    await _syncSelectedBusId(busId);
+    if (mounted) {
+      await _applyWaitingStatus();
+    }
   }
 
   int? _validSelectedBusId(StudentDashboardData dashboard, int? busId) {
@@ -236,6 +282,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
 
     setState(() {
       _dashboard = currentDashboard.copyWithWaitingStatus(status);
+      _waitingActionNotice = null;
     });
   }
 
@@ -263,6 +310,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
 
       setState(() {
         _dashboard = currentDashboard.copyWithWaitingStatus(status);
+        _waitingActionNotice = null;
       });
     } catch (_) {
       // Match the web dashboard: polling failures stay quiet and retry later.
@@ -441,6 +489,40 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
       return;
     }
 
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Cancel current request?'),
+        content: const Text(
+          'The Driver will no longer see this active request. You can send a new request later while the Trip is active.',
+        ),
+        actions: [
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Keep Request'),
+            ),
+          ),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(context).colorScheme.error,
+                foregroundColor: Theme.of(context).colorScheme.onError,
+              ),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Cancel Request'),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) {
+      return;
+    }
+
     setState(() => _isClearingWaitingState = true);
 
     try {
@@ -478,6 +560,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
 
     if (busId == null) {
       unawaited(_clearSavedSelectedBusId());
+      unawaited(_syncSelectedBusId(null));
       setState(() {
         _selectedBusId = null;
         _routeDetail = null;
@@ -487,15 +570,38 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
         _waitingActionNotice = null;
         _isLoadingRouteDetail = false;
       });
+      if (widget.busSelection?.value != null) {
+        widget.busSelection?.value = null;
+      }
       return;
     }
 
     setState(() {
       _selectedBusId = busId;
-      _waitingActionNotice = null;
+      _waitingActionNotice = 'Checking active trip availability...';
     });
+    if (widget.busSelection?.value != busId) {
+      widget.busSelection?.value = busId;
+    }
     unawaited(_saveSelectedBusId(busId));
+    unawaited(_syncSelectedBusAndRefreshActions(busId));
     _loadRouteDetailForSelectedBus();
+  }
+
+  void _handleSharedBusSelection() {
+    final busId = widget.busSelection?.value;
+    if (busId == _selectedBusId) {
+      return;
+    }
+
+    final dashboard = _dashboard;
+    if (busId != null &&
+        dashboard != null &&
+        _validSelectedBusId(dashboard, busId) == null) {
+      return;
+    }
+
+    _handleBusChanged(busId);
   }
 
   void _handleWaitingActionFailure(String message) {
@@ -532,6 +638,23 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
         builder: (_) => MobileNotificationsScreen(session: widget.session),
       ),
     );
+  }
+
+  Future<void> _openWaitConversation(WaitingStateSummary waitingState) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => StudentWaitConversationScreen(
+          session: widget.session,
+          apiClient: widget.apiClient,
+          waitingStateId: waitingState.id,
+          busName: waitingState.busName,
+          pickupPointName: waitingState.pickupPointName,
+        ),
+      ),
+    );
+    if (mounted) {
+      unawaited(_pollWaitingStatus());
+    }
   }
 
   Future<void> _openRegistrationEdit(String path) async {
@@ -592,15 +715,28 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
         return;
       }
 
-      final restoredBusId = _validSelectedBusId(dashboard, savedBusId);
+      final sharedBusId = widget.busSelection?.value;
+      final restoredBusId = _validSelectedBusId(
+        dashboard,
+        sharedBusId ?? dashboard.student.selectedBusId ?? savedBusId,
+      );
       setState(() {
         _dashboard = dashboard;
         _selectedBusId = restoredBusId;
         _isLoading = false;
       });
+      if (widget.busSelection?.value != restoredBusId) {
+        widget.busSelection?.value = restoredBusId;
+      }
+      unawaited(_pollWaitingStatus());
 
       if (savedBusId != null && restoredBusId == null) {
         unawaited(_clearSavedSelectedBusId());
+      }
+
+      if (restoredBusId != null &&
+          dashboard.student.selectedBusId != restoredBusId) {
+        unawaited(_syncSelectedBusId(restoredBusId));
       }
 
       if (restoredBusId != null) {
@@ -635,6 +771,9 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
           _validSelectedBusId(dashboard, _selectedBusId) != null;
       if (!selectedBusIsStillValid) {
         unawaited(_clearSavedSelectedBusId());
+        if (_selectedBusId != null) {
+          unawaited(_syncSelectedBusId(null));
+        }
       }
 
       setState(() {
@@ -678,11 +817,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text(
-          MediaQuery.sizeOf(context).width < 420
-              ? 'Student'
-              : 'Student Dashboard',
-        ),
+        title: const Text('Student Dashboard'),
         actions: [
           IconButton(
             tooltip: 'Refresh',
@@ -695,23 +830,26 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                   )
                 : const Icon(Icons.refresh),
           ),
-          if (_dashboard?.canUseActions == true)
+          if (!widget.embeddedInNavigationShell &&
+              _dashboard?.canUseActions == true)
             IconButton(
               tooltip: 'My QR',
               onPressed: _openQrScreen,
               icon: const Icon(Icons.qr_code_2),
             ),
-          IconButton(
-            tooltip: 'Notifications',
-            onPressed: _openNotificationsScreen,
-            icon: const Icon(Icons.notifications_outlined),
-          ),
-          PrivacyAgreementAction(
-            onFeedback: _dashboard?.canUseActions == true
-                ? _openFeedbackScreen
-                : null,
-            onLogout: widget.onLogout,
-          ),
+          if (!widget.embeddedInNavigationShell)
+            IconButton(
+              tooltip: 'Notifications',
+              onPressed: _openNotificationsScreen,
+              icon: const Icon(Icons.notifications_outlined),
+            ),
+          if (!widget.embeddedInNavigationShell)
+            PrivacyAgreementAction(
+              onFeedback: _dashboard?.canUseActions == true
+                  ? _openFeedbackScreen
+                  : null,
+              onLogout: widget.onLogout,
+            ),
         ],
       ),
       body: SafeArea(
@@ -741,7 +879,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
             final shouldShowTopStatusCard =
                 dashboard.activeWaitingState == null &&
                 dashboard.latestClosedCannotWaitState == null &&
-                !_isGenericNoRequestStatus(dashboard);
+                !_isGenericStudentStatusMessage(dashboard.statusMessage);
 
             return Stack(
               children: [
@@ -782,6 +920,8 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                           isClearingWaitingState: _isClearingWaitingState,
                           submittingActionType: _submittingActionType,
                           onClearWaitingState: _clearWaitingState,
+                          onCountdownEnded: _pollWaitingStatus,
+                          onOpenConversation: _openWaitConversation,
                         ),
                         const SizedBox(height: 16),
                         _StudentActionCard(
@@ -799,6 +939,9 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                           isClearingWaitingState: _isClearingWaitingState,
                           liveTrackingReconnectRevision:
                               _liveTrackingReconnectRevision,
+                          showLiveTrackingPreview:
+                              !widget.embeddedInNavigationShell,
+                          onOpenTracking: widget.onOpenTracking,
                           onBusChanged: _handleBusChanged,
                           onSubmitAction: _submitWaitingAction,
                           onSubmitManualFallback: _submitManualFallback,
@@ -813,9 +956,8 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                         const SizedBox(height: 16),
                         _LatestBoardingCard(boarding: dashboard.latestBoarding),
                         const SizedBox(height: 16),
-                        _SchedulesCard(schedules: dashboard.visibleSchedules),
-                        const SizedBox(height: 16),
-                        _AnnouncementsCard(
+                        _StudentSecondaryUpdates(
+                          schedules: dashboard.visibleSchedules,
                           announcements: dashboard.announcements,
                         ),
                       ],
@@ -936,7 +1078,13 @@ class StudentDashboardData {
       activeWaitingState: status.activeWaitingState,
       latestClosedCannotWaitState: status.latestClosedCannotWaitState,
       latestBoarding: latestBoarding,
-      availableBuses: availableBuses,
+      availableBuses: [
+        for (final bus in availableBuses)
+          if (bus.id == student.selectedBusId)
+            bus.copyWithActiveTrip(status.selectedBusHasActiveTrip)
+          else
+            bus,
+      ],
       visibleSchedules: visibleSchedules,
       nextSchedule: nextSchedule,
       announcements: announcements,
@@ -947,6 +1095,7 @@ class StudentDashboardData {
 class StudentSummary {
   const StudentSummary({
     required this.barangayId,
+    required this.selectedBusId,
     required this.fullName,
     required this.studentIdNumber,
     required this.course,
@@ -958,6 +1107,7 @@ class StudentSummary {
   });
 
   final int? barangayId;
+  final int? selectedBusId;
   final String fullName;
   final String studentIdNumber;
   final String course;
@@ -970,6 +1120,7 @@ class StudentSummary {
   factory StudentSummary.fromJson(Map<String, dynamic> json) {
     return StudentSummary(
       barangayId: _nullableInt(json['barangay_id']),
+      selectedBusId: _nullableInt(json['selected_bus_id']),
       fullName: _string(json['full_name'], 'Student'),
       studentIdNumber: _string(json['student_id_number'], 'N/A'),
       course: _string(json['course'], 'N/A'),
@@ -987,6 +1138,7 @@ class StudentSummary {
   }) {
     return StudentSummary(
       barangayId: barangayId,
+      selectedBusId: selectedBusId,
       fullName: fullName,
       studentIdNumber: studentIdNumber,
       course: course,
@@ -1001,6 +1153,9 @@ class StudentSummary {
 
 class WaitingStateSummary {
   const WaitingStateSummary({
+    required this.id,
+    required this.actionType,
+    required this.busId,
     required this.actionLabel,
     required this.busName,
     required this.pickupPointId,
@@ -1010,8 +1165,16 @@ class WaitingStateSummary {
     required this.driverResponse,
     required this.driverResponseLabel,
     required this.requestedAt,
+    required this.lifecycleStatus,
+    required this.expiresAt,
+    required this.serverTime,
+    required this.remainingSeconds,
+    required this.unreadMessageCount,
   });
 
+  final int id;
+  final String actionType;
+  final int? busId;
   final String actionLabel;
   final String busName;
   final int? pickupPointId;
@@ -1021,8 +1184,28 @@ class WaitingStateSummary {
   final String driverResponse;
   final String driverResponseLabel;
   final String requestedAt;
+  final String lifecycleStatus;
+  final DateTime? expiresAt;
+  final DateTime? serverTime;
+  final int? remainingSeconds;
+  final int unreadMessageCount;
 
   bool get hasDriverResponse => driverResponse.isNotEmpty;
+  int? get authoritativeRemainingSeconds {
+    final seconds = remainingSeconds;
+    if (seconds != null) {
+      return seconds < 0 ? 0 : seconds;
+    }
+
+    final expiry = expiresAt;
+    final serverNow = serverTime;
+    if (expiry == null || serverNow == null) {
+      return null;
+    }
+
+    final difference = expiry.difference(serverNow).inSeconds;
+    return difference < 0 ? 0 : difference;
+  }
 
   factory WaitingStateSummary.fromJson(Map<String, dynamic> json) {
     final bus = _asMap(json['bus']);
@@ -1030,6 +1213,9 @@ class WaitingStateSummary {
     final actionType = _string(json['action_type']);
 
     return WaitingStateSummary(
+      id: _int(json['id']),
+      actionType: actionType,
+      busId: _nullableInt(bus['id'] ?? json['bus_id']),
       actionLabel: actionType == 'im_here'
           ? 'I am at the Pick-up Point'
           : actionType == 'wait_request'
@@ -1046,6 +1232,11 @@ class WaitingStateSummary {
         'No response yet',
       ),
       requestedAt: _readableDateTime(json['requested_at'], fallback: '—'),
+      lifecycleStatus: _string(json['lifecycle_status'], 'pending'),
+      expiresAt: _dateTimeOrNull(json['expires_at']),
+      serverTime: _dateTimeOrNull(json['server_time']),
+      remainingSeconds: _nullableInt(json['remaining_seconds']),
+      unreadMessageCount: _int(json['unread_message_count']),
     );
   }
 }
@@ -1114,6 +1305,7 @@ class BusSummary {
     required this.status,
     required this.routeName,
     required this.driverName,
+    required this.hasActiveTrip,
   });
 
   final int id;
@@ -1122,6 +1314,7 @@ class BusSummary {
   final String status;
   final String routeName;
   final String driverName;
+  final bool hasActiveTrip;
 
   factory BusSummary.fromJson(Map<String, dynamic> json) {
     final route = _asMap(json['route']);
@@ -1134,6 +1327,19 @@ class BusSummary {
       status: _string(json['status'], 'unknown'),
       routeName: _string(route['route_name'], 'No route assigned'),
       driverName: _string(driver['full_name']),
+      hasActiveTrip: json['has_active_trip'] == true,
+    );
+  }
+
+  BusSummary copyWithActiveTrip(bool hasActiveTrip) {
+    return BusSummary(
+      id: id,
+      busName: busName,
+      plateNumber: plateNumber,
+      status: status,
+      routeName: routeName,
+      driverName: driverName,
+      hasActiveTrip: hasActiveTrip,
     );
   }
 }
@@ -1201,6 +1407,7 @@ class WaitingStatusData {
     required this.studentIsApproved,
     required this.canUseActions,
     required this.canSubmitWaitingActions,
+    required this.selectedBusHasActiveTrip,
     required this.waitingActionsMessage,
     required this.currentStatus,
     required this.statusMessage,
@@ -1212,6 +1419,7 @@ class WaitingStatusData {
   final bool studentIsApproved;
   final bool canUseActions;
   final bool canSubmitWaitingActions;
+  final bool selectedBusHasActiveTrip;
   final String waitingActionsMessage;
   final String currentStatus;
   final String statusMessage;
@@ -1227,6 +1435,7 @@ class WaitingStatusData {
       studentIsApproved: student['is_approved'] == true,
       canUseActions: status['can_use_actions'] == true,
       canSubmitWaitingActions: status['can_submit_waiting_actions'] != false,
+      selectedBusHasActiveTrip: status['selected_bus_has_active_trip'] == true,
       waitingActionsMessage: _string(status['waiting_actions_message']),
       currentStatus: _string(status['current_status'], 'Unknown'),
       statusMessage: _string(status['status_message']),
@@ -1318,24 +1527,59 @@ class _StudentHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final statusMessage = _isGenericStudentStatusMessage(data.statusMessage)
+        ? data.activeWaitingState == null
+              ? 'Ready for today\'s school service updates.'
+              : 'Your current ride request is shown below.'
+        : data.statusMessage;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Welcome, ${data.student.fullName}',
-          style: theme.textTheme.headlineSmall?.copyWith(
-            fontWeight: FontWeight.w800,
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: const Color(0xFF146236),
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x1F0B3D20),
+            blurRadius: 14,
+            offset: Offset(0, 6),
           ),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          data.statusMessage,
-          style: theme.textTheme.bodyMedium?.copyWith(
-            color: Colors.grey.shade700,
+        ],
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const CircleAvatar(
+            radius: 24,
+            backgroundColor: Color(0x33FFFFFF),
+            child: Icon(Icons.school_outlined, color: Colors.white),
           ),
-        ),
-      ],
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Welcome, ${data.student.fullName}',
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  statusMessage,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: const Color(0xFFE0F3E6),
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -1404,6 +1648,8 @@ class _WaitingStateCard extends StatelessWidget {
     required this.isClearingWaitingState,
     required this.submittingActionType,
     required this.onClearWaitingState,
+    required this.onCountdownEnded,
+    required this.onOpenConversation,
   });
 
   final StudentDashboardData data;
@@ -1412,6 +1658,8 @@ class _WaitingStateCard extends StatelessWidget {
   final bool isClearingWaitingState;
   final String? submittingActionType;
   final VoidCallback onClearWaitingState;
+  final VoidCallback onCountdownEnded;
+  final ValueChanged<WaitingStateSummary> onOpenConversation;
 
   @override
   Widget build(BuildContext context) {
@@ -1538,6 +1786,30 @@ class _WaitingStateCard extends StatelessWidget {
               ),
             ),
           ],
+          if (waitingState.lifecycleStatus == 'waiting' &&
+              waitingState.authoritativeRemainingSeconds != null) ...[
+            const SizedBox(height: 12),
+            _WaitRequestCountdown(
+              waitingState: waitingState,
+              onEnded: onCountdownEnded,
+            ),
+          ] else if (!waitingState.hasDriverResponse &&
+              waitingState.actionLabel == 'Wait Request') ...[
+            const SizedBox(height: 10),
+            const _WaitingForDriverNotice(),
+          ],
+          if (waitingState.actionLabel == 'Wait Request') ...[
+            const SizedBox(height: 12),
+            FilledButton.tonalIcon(
+              onPressed: () => onOpenConversation(waitingState),
+              icon: const Icon(Icons.chat_bubble_outline),
+              label: Text(
+                waitingState.unreadMessageCount > 0
+                    ? 'Messages (${waitingState.unreadMessageCount})'
+                    : 'Messages',
+              ),
+            ),
+          ],
           const SizedBox(height: 6),
           OutlinedButton.icon(
             onPressed: isClearingWaitingState || submittingActionType != null
@@ -1551,7 +1823,9 @@ class _WaitingStateCard extends StatelessWidget {
                   )
                 : const Icon(Icons.close),
             label: Text(
-              isClearingWaitingState ? 'Clearing...' : 'Clear Current Request',
+              isClearingWaitingState
+                  ? 'Cancelling...'
+                  : 'Cancel Current Request',
             ),
           ),
         ],
@@ -1562,6 +1836,229 @@ class _WaitingStateCard extends StatelessWidget {
       title: 'Current Request',
       icon: Icons.front_hand_outlined,
       message: 'No active wait request right now.',
+    );
+  }
+}
+
+class _WaitRequestCountdown extends StatefulWidget {
+  const _WaitRequestCountdown({
+    required this.waitingState,
+    required this.onEnded,
+  });
+
+  final WaitingStateSummary waitingState;
+  final VoidCallback onEnded;
+
+  @override
+  State<_WaitRequestCountdown> createState() => _WaitRequestCountdownState();
+}
+
+class _WaitRequestCountdownState extends State<_WaitRequestCountdown> {
+  Timer? _timer;
+  late int _initialSeconds;
+  late int _remainingSeconds;
+  bool _reportedEnd = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _resetFromServer();
+  }
+
+  @override
+  void didUpdateWidget(_WaitRequestCountdown oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.waitingState.id != widget.waitingState.id ||
+        oldWidget.waitingState.expiresAt != widget.waitingState.expiresAt ||
+        oldWidget.waitingState.driverResponse !=
+            widget.waitingState.driverResponse) {
+      _resetFromServer();
+      return;
+    }
+
+    if (oldWidget.waitingState.authoritativeRemainingSeconds !=
+        widget.waitingState.authoritativeRemainingSeconds) {
+      _syncRemainingFromServer();
+    }
+  }
+
+  void _resetFromServer() {
+    final serverRemaining =
+        widget.waitingState.authoritativeRemainingSeconds ?? 0;
+    final responseDuration = switch (widget.waitingState.driverResponse) {
+      'wait_5_minutes' => 5 * 60,
+      'wait_10_minutes' => 10 * 60,
+      _ => serverRemaining,
+    };
+    _initialSeconds = responseDuration > serverRemaining
+        ? responseDuration
+        : serverRemaining;
+    _remainingSeconds = serverRemaining;
+    _reportedEnd = false;
+
+    if (_remainingSeconds <= 0) {
+      _timer?.cancel();
+      _reportEndAfterBuild();
+      return;
+    }
+
+    _startTimer();
+  }
+
+  void _syncRemainingFromServer() {
+    final serverRemaining =
+        widget.waitingState.authoritativeRemainingSeconds ?? 0;
+    if (serverRemaining < _remainingSeconds) {
+      _remainingSeconds = serverRemaining;
+    }
+
+    if (_remainingSeconds <= 0) {
+      _timer?.cancel();
+      _reportEndAfterBuild();
+      return;
+    }
+
+    _reportedEnd = false;
+    _startTimer();
+  }
+
+  void _startTimer() {
+    _timer?.cancel();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) {
+        return;
+      }
+
+      setState(() {
+        _remainingSeconds = _remainingSeconds > 0 ? _remainingSeconds - 1 : 0;
+      });
+
+      if (_remainingSeconds == 0) {
+        _timer?.cancel();
+        _reportEnd();
+      }
+    });
+  }
+
+  void _reportEndAfterBuild() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _reportEnd();
+      }
+    });
+  }
+
+  void _reportEnd() {
+    if (_reportedEnd) {
+      return;
+    }
+    _reportedEnd = true;
+    widget.onEnded();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final minutes = _remainingSeconds ~/ 60;
+    final seconds = (_remainingSeconds % 60).toString().padLeft(2, '0');
+    final ended = _remainingSeconds == 0;
+    final progress = _initialSeconds <= 0
+        ? 0.0
+        : (_remainingSeconds / _initialSeconds).clamp(0.0, 1.0);
+
+    return Semantics(
+      liveRegion: true,
+      label: ended
+          ? 'Wait time ended. Checking request status with the server.'
+          : '$minutes minutes and ${_remainingSeconds % 60} seconds remaining',
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: ended ? Colors.orange.shade50 : const Color(0xFFEAF6EE),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: ended ? Colors.orange.shade200 : const Color(0xFFB9DEC5),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  ended ? Icons.sync : Icons.timer_outlined,
+                  color: ended
+                      ? Colors.orange.shade800
+                      : const Color(0xFF146236),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    ended ? 'Checking request status…' : 'Time remaining',
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                ),
+                if (!ended)
+                  Text(
+                    '$minutes:$seconds',
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      color: const Color(0xFF146236),
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            LinearProgressIndicator(
+              value: progress,
+              minHeight: 6,
+              borderRadius: BorderRadius.circular(999),
+              color: ended ? Colors.orange.shade700 : const Color(0xFF2E7D4F),
+              backgroundColor: Colors.white,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              ended
+                  ? 'Waiting for the server to confirm whether this request has expired or changed.'
+                  : 'This countdown follows the expiry time set by the server.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _WaitingForDriverNotice extends StatelessWidget {
+  const _WaitingForDriverNotice();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF1F6F2),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFFD7E4DA)),
+      ),
+      child: const Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.hourglass_top, color: Color(0xFF146236)),
+          SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Waiting for the driver to respond. The countdown starts only when a timed response is confirmed.',
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -1581,6 +2078,8 @@ class _StudentActionCard extends StatelessWidget {
     required this.submittingActionType,
     required this.isClearingWaitingState,
     required this.liveTrackingReconnectRevision,
+    required this.showLiveTrackingPreview,
+    required this.onOpenTracking,
     required this.onBusChanged,
     required this.onSubmitAction,
     required this.onSubmitManualFallback,
@@ -1600,6 +2099,8 @@ class _StudentActionCard extends StatelessWidget {
   final String? submittingActionType;
   final bool isClearingWaitingState;
   final int liveTrackingReconnectRevision;
+  final bool showLiveTrackingPreview;
+  final VoidCallback? onOpenTracking;
   final ValueChanged<int?> onBusChanged;
   final ValueChanged<String> onSubmitAction;
   final ValueChanged<String> onSubmitManualFallback;
@@ -1617,6 +2118,12 @@ class _StudentActionCard extends StatelessWidget {
     }
     final actionBlockedByTrip = waitingActionNotice != null;
     final actionBlockedByBoarding = !dashboard.canSubmitWaitingActions;
+    final activeRequest = dashboard.activeWaitingState;
+    final activeRequestUsesAnotherBus =
+        activeRequest != null && activeRequest.busId != selectedBusId;
+    final waitRequestBlocked = activeRequest != null;
+    final imHereBlocked =
+        activeRequestUsesAnotherBus || activeRequest?.actionType == 'im_here';
 
     return _SectionCard(
       title: "Today's Ride",
@@ -1629,6 +2136,7 @@ class _StudentActionCard extends StatelessWidget {
           )
         else ...[
           DropdownButtonFormField<int?>(
+            key: ValueKey<int?>(selectedBusId),
             initialValue: selectedBusId,
             decoration: const InputDecoration(
               labelText: 'Available Buses',
@@ -1644,7 +2152,12 @@ class _StudentActionCard extends StatelessWidget {
               for (final bus in dashboard.availableBuses)
                 DropdownMenuItem<int?>(
                   value: bus.id,
-                  child: Text('${bus.busName} - Route: ${bus.routeName}'),
+                  child: Text(
+                    '${bus.busName} - Route: '
+                    '${bus.id == selectedBusId && route != null ? route.routeName : bus.routeName}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
             ],
             onChanged: submittingActionType == null && !isClearingWaitingState
@@ -1654,43 +2167,52 @@ class _StudentActionCard extends StatelessWidget {
           const SizedBox(height: 12),
           if (selectedBusId == null)
             Text(
-              'Select a bus to view live tracking and actions.',
+              'Select a bus to use today\'s ride actions.',
               style: TextStyle(color: Colors.grey.shade700),
             )
           else ...[
-            StudentLiveTrackingPreview(
-              session: session,
-              apiClient: apiClient,
-              barangayId: dashboard.student.barangayId,
-              selectedBusId: selectedBusId!,
-              showEtaPanel: true,
-              reconnectRevision: liveTrackingReconnectRevision,
-              fallbackBusName: selectedBus?.busName,
-              fallbackRouteName: selectedBus?.routeName ?? route?.routeName,
-              fallbackDriverName: selectedBus?.driverName,
-              routeMap: route?.routeMap,
-              activePickupPointId: dashboard.activeWaitingState?.pickupPointId,
-              activePickupPointLatitude:
-                  dashboard.activeWaitingState?.pickupPointLatitude,
-              activePickupPointLongitude:
-                  dashboard.activeWaitingState?.pickupPointLongitude,
-              pickupPoints: [
-                for (final pickupPoint
-                    in route?.pickupPoints ?? <PickupPointSummary>[])
-                  PickupPointMapData(
-                    id: pickupPoint.id,
-                    name: pickupPoint.name,
-                    latitude: pickupPoint.latitude,
-                    longitude: pickupPoint.longitude,
-                    radiusMeters: pickupPoint.radiusMeters?.toDouble(),
-                    stopOrder: pickupPoint.stopOrder,
-                    distanceFromPreviousMeters:
-                        pickupPoint.distanceFromPreviousMeters,
-                    durationFromPreviousSeconds:
-                        pickupPoint.durationFromPreviousSeconds,
-                  ),
-              ],
-            ),
+            if (showLiveTrackingPreview)
+              StudentLiveTrackingPreview(
+                session: session,
+                apiClient: apiClient,
+                barangayId: dashboard.student.barangayId,
+                selectedBusId: selectedBusId!,
+                hasActiveTrip: selectedBus?.hasActiveTrip == true,
+                showEtaPanel: true,
+                reconnectRevision: liveTrackingReconnectRevision,
+                fallbackBusName: selectedBus?.busName,
+                fallbackRouteName: selectedBus?.routeName ?? route?.routeName,
+                fallbackDriverName: selectedBus?.driverName,
+                routeMap: route?.routeMap,
+                activePickupPointId:
+                    dashboard.activeWaitingState?.pickupPointId,
+                activePickupPointLatitude:
+                    dashboard.activeWaitingState?.pickupPointLatitude,
+                activePickupPointLongitude:
+                    dashboard.activeWaitingState?.pickupPointLongitude,
+                pickupPoints: [
+                  for (final pickupPoint
+                      in route?.pickupPoints ?? <PickupPointSummary>[])
+                    PickupPointMapData(
+                      id: pickupPoint.id,
+                      name: pickupPoint.name,
+                      latitude: pickupPoint.latitude,
+                      longitude: pickupPoint.longitude,
+                      radiusMeters: pickupPoint.radiusMeters?.toDouble(),
+                      stopOrder: pickupPoint.stopOrder,
+                      distanceFromPreviousMeters:
+                          pickupPoint.distanceFromPreviousMeters,
+                      durationFromPreviousSeconds:
+                          pickupPoint.durationFromPreviousSeconds,
+                    ),
+                ],
+              )
+            else if (onOpenTracking != null)
+              OutlinedButton.icon(
+                onPressed: onOpenTracking,
+                icon: const Icon(Icons.location_on_outlined),
+                label: const Text('Open Live Tracking'),
+              ),
             const SizedBox(height: 14),
             if (isLoadingRouteDetail)
               const LinearProgressIndicator()
@@ -1723,6 +2245,16 @@ class _StudentActionCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 12),
                 ],
+                if (activeRequest != null) ...[
+                  _StudentWarningNotice(
+                    message: activeRequestUsesAnotherBus
+                        ? 'You already have an active request for ${activeRequest.busName}. Ride actions are disabled for this Bus.'
+                        : activeRequest.actionType == 'im_here'
+                        ? 'You already marked that you are at the pickup point.'
+                        : 'Your active Wait Request stays with ${activeRequest.busName}. You may mark I\'m Here when you arrive.',
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 _ActionButton(
                   icon: Icons.place_outlined,
                   label: "I'm at the Pick-up Point",
@@ -1731,6 +2263,7 @@ class _StudentActionCard extends StatelessWidget {
                   isDisabled:
                       actionBlockedByTrip ||
                       actionBlockedByBoarding ||
+                      imHereBlocked ||
                       submittingActionType != null ||
                       isClearingWaitingState,
                   onPressed: onSubmitAction,
@@ -1744,6 +2277,7 @@ class _StudentActionCard extends StatelessWidget {
                   isDisabled:
                       actionBlockedByTrip ||
                       actionBlockedByBoarding ||
+                      waitRequestBlocked ||
                       submittingActionType != null ||
                       isClearingWaitingState,
                   onPressed: onSubmitAction,
@@ -1988,6 +2522,48 @@ class _LatestBoardingCard extends StatelessWidget {
         _InfoRow(label: 'Route', value: value.routeName),
         _InfoRow(label: 'Pickup Point', value: value.pickupPointName),
       ],
+    );
+  }
+}
+
+class _StudentSecondaryUpdates extends StatelessWidget {
+  const _StudentSecondaryUpdates({
+    required this.schedules,
+    required this.announcements,
+  });
+
+  final List<ScheduleSummary> schedules;
+  final List<AnnouncementSummary> announcements;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheduleCount = schedules.length;
+    final announcementCount = announcements.length;
+
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: ExpansionTile(
+        key: const PageStorageKey<String>('student-secondary-updates'),
+        leading: Icon(
+          Icons.view_agenda_outlined,
+          color: Theme.of(context).colorScheme.primary,
+        ),
+        title: const Text(
+          'Schedules & Announcements',
+          style: TextStyle(fontWeight: FontWeight.w800),
+        ),
+        subtitle: Text(
+          '$scheduleCount schedule${scheduleCount == 1 ? '' : 's'} • '
+          '$announcementCount announcement${announcementCount == 1 ? '' : 's'}',
+        ),
+        childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+        expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _SchedulesCard(schedules: schedules),
+          const SizedBox(height: 12),
+          _AnnouncementsCard(announcements: announcements),
+        ],
+      ),
     );
   }
 }
@@ -2451,6 +3027,11 @@ int? _nullableInt(Object? value) {
   return int.tryParse(value.toString());
 }
 
+DateTime? _dateTimeOrNull(Object? value) {
+  final text = value?.toString().trim() ?? '';
+  return text.isEmpty ? null : DateTime.tryParse(text);
+}
+
 double? _double(Object? value) {
   if (value == null) {
     return null;
@@ -2481,12 +3062,8 @@ String _friendlyActionError(Object exception) {
   return 'Unable to finish this action. Please check your location and try again.';
 }
 
-bool _isGenericNoRequestStatus(StudentDashboardData data) {
-  if (data.currentStatus.trim().toLowerCase() != 'no active request') {
-    return false;
-  }
-
-  final message = data.statusMessage.trim().toLowerCase();
+bool _isGenericStudentStatusMessage(String statusMessage) {
+  final message = statusMessage.trim().toLowerCase();
   return message == 'student mobile dashboard data is available.' ||
       message == 'student waiting-state status is available.';
 }

@@ -108,6 +108,7 @@ class _DriverQrValidationScreenState extends State<DriverQrValidationScreen> {
         _scannerMessage = 'Validation failed. You can scan again.';
         _pendingToken = null;
       });
+      await _showQrFailureDialog(exception.message);
     } catch (_) {
       if (!mounted) {
         return;
@@ -119,6 +120,7 @@ class _DriverQrValidationScreenState extends State<DriverQrValidationScreen> {
         _scannerMessage = 'Validation failed. You can scan again.';
         _pendingToken = null;
       });
+      await _showQrFailureDialog(_errorMessage!);
     } finally {
       if (mounted) {
         setState(() => _isValidating = false);
@@ -264,7 +266,81 @@ class _DriverQrValidationScreenState extends State<DriverQrValidationScreen> {
     }
 
     _tokenController.text = token;
-    await _previewQrToken(scannedToken: token, scanSource: 'qr');
+    await _boardScannedQrToken(token);
+  }
+
+  Future<void> _boardScannedQrToken(String token) async {
+    if (token.length != 64) {
+      setState(() {
+        _errorMessage = 'QR token should be 64 characters.';
+        _scannerMessage = 'Invalid QR. You can scan again.';
+      });
+      return;
+    }
+
+    await _pauseScanner('QR detected. Recording boarding...');
+    setState(() {
+      _isConfirming = true;
+      _errorMessage = null;
+      _preview = null;
+      _result = null;
+      _pendingToken = token;
+      _pendingScanSource = 'qr';
+    });
+    try {
+      final response = await widget.apiClient.post(
+        '/driver/qr-validation',
+        token: widget.session.token,
+        body: {'qr_token': token, 'scan_source': 'qr'},
+      );
+      if (!response.isOk) throw DriverQrValidationException(response.message);
+      if (!mounted) return;
+      setState(() {
+        _result = DriverQrValidationResult.fromJson(response.body);
+        _tokenController.clear();
+        _pendingToken = null;
+        _scannerMessage = 'Boarding recorded. Tap Scan Next when ready.';
+      });
+      _showQrFlowSheet();
+    } on DriverQrValidationException catch (exception) {
+      if (mounted) {
+        setState(() {
+          _errorMessage = exception.message;
+          _pendingToken = null;
+          _scannerMessage = 'Boarding failed. You can scan again.';
+        });
+        await _showQrFailureDialog(exception.message);
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _errorMessage =
+              'Unable to record boarding. Please check the API connection.';
+          _pendingToken = null;
+          _scannerMessage = 'Boarding failed. You can scan again.';
+        });
+        await _showQrFailureDialog(_errorMessage!);
+      }
+    } finally {
+      if (mounted) setState(() => _isConfirming = false);
+    }
+  }
+
+  Future<void> _showQrFailureDialog(String message) async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('QR boarding failed'),
+        content: Text(message),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Scan Again'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _showQrFlowSheet() async {
@@ -390,7 +466,7 @@ class _DriverQrValidationScreenState extends State<DriverQrValidationScreen> {
               ),
               const SizedBox(height: 6),
               Text(
-                'Scan the student QR code or paste the token manually. Review student details before confirming boarding.',
+                'A camera scan boards the student immediately. Manual token entry keeps a review step to reduce typing errors.',
                 style: TextStyle(color: Colors.grey.shade700),
               ),
               const SizedBox(height: 18),

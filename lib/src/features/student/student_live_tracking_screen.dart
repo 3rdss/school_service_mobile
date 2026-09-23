@@ -12,6 +12,9 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 import '../../services/api_client.dart';
 import '../../services/auth_session.dart';
+import '../../shared/live_location_snapshot_order.dart';
+import '../../shared/widgets/utility_app_bar_accent.dart';
+import 'student_bus_selection_controller.dart';
 
 class StudentLiveTrackingPreview extends StatefulWidget {
   const StudentLiveTrackingPreview({
@@ -19,7 +22,9 @@ class StudentLiveTrackingPreview extends StatefulWidget {
     required this.session,
     required this.barangayId,
     required this.selectedBusId,
+    required this.hasActiveTrip,
     this.showEtaPanel = false,
+    this.compact = true,
     this.fallbackBusName,
     this.fallbackRouteName,
     this.fallbackDriverName,
@@ -39,7 +44,9 @@ class StudentLiveTrackingPreview extends StatefulWidget {
   final AuthSessionData session;
   final int? barangayId;
   final int selectedBusId;
+  final bool hasActiveTrip;
   final bool showEtaPanel;
+  final bool compact;
   final String? fallbackBusName;
   final String? fallbackRouteName;
   final String? fallbackDriverName;
@@ -72,7 +79,9 @@ class _StudentLiveTrackingPreviewState
   @override
   void initState() {
     super.initState();
-    unawaited(_connectFirebaseIfNeeded());
+    if (widget.hasActiveTrip) {
+      unawaited(_connectFirebaseIfNeeded());
+    }
   }
 
   @override
@@ -80,13 +89,14 @@ class _StudentLiveTrackingPreviewState
     super.didUpdateWidget(oldWidget);
 
     if (oldWidget.selectedBusId != widget.selectedBusId ||
-        oldWidget.barangayId != widget.barangayId) {
+        oldWidget.barangayId != widget.barangayId ||
+        oldWidget.hasActiveTrip != widget.hasActiveTrip) {
       setState(() {
         _message = _firestore == null ? null : _message;
         _syncLiveStream();
       });
 
-      if (_firestore == null) {
+      if (widget.hasActiveTrip && _firestore == null) {
         unawaited(_connectFirebaseIfNeeded());
       }
     } else if (oldWidget.reconnectRevision != widget.reconnectRevision) {
@@ -95,7 +105,7 @@ class _StudentLiveTrackingPreviewState
   }
 
   Future<void> _reconnectFirebase() async {
-    if (_isConnecting || widget.barangayId == null) {
+    if (!widget.hasActiveTrip || _isConnecting || widget.barangayId == null) {
       return;
     }
 
@@ -108,6 +118,10 @@ class _StudentLiveTrackingPreviewState
   }
 
   Future<void> _connectFirebaseIfNeeded({bool forceReconnect = false}) async {
+    if (!widget.hasActiveTrip) {
+      return;
+    }
+
     if (_firestore != null && !forceReconnect) {
       setState(_syncLiveStream);
       return;
@@ -156,7 +170,7 @@ class _StudentLiveTrackingPreviewState
         _liveStream = null;
         _liveStreamKey = null;
         _syncLiveStream();
-        _message = 'Live tracking is ready.';
+        _message = null;
         _hasConnectionError = false;
       });
     } on StudentLiveTrackingException catch (exception) {
@@ -192,7 +206,7 @@ class _StudentLiveTrackingPreviewState
     final firestore = _firestore;
     final barangayId = widget.barangayId;
 
-    if (firestore == null || barangayId == null) {
+    if (!widget.hasActiveTrip || firestore == null || barangayId == null) {
       _liveStream = null;
       _liveStreamKey = null;
       return;
@@ -214,12 +228,21 @@ class _StudentLiveTrackingPreviewState
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.hasActiveTrip) {
+      return const _EmptyState(
+        icon: Icons.directions_bus_outlined,
+        title: 'No active trip',
+        message:
+            'The saved route remains available. Live Bus location and ETA will appear after the Driver starts the Trip.',
+      );
+    }
+
     final message = _message;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (message != null) ...[
+        if (message != null && !_isConnecting) ...[
           _StatusBanner(
             icon: _firestore == null
                 ? Icons.info_outline
@@ -237,13 +260,13 @@ class _StudentLiveTrackingPreviewState
           ),
           const SizedBox(height: 12),
         ],
-        if (_isConnecting) ...[
+        if (_isConnecting && _liveBusStream() != null) ...[
           const LinearProgressIndicator(),
           const SizedBox(height: 12),
         ],
         _LiveBusDocumentView(
           stream: _liveBusStream(),
-          compact: true,
+          compact: widget.compact,
           showEtaPanel: widget.showEtaPanel,
           fallbackBusName: widget.fallbackBusName,
           fallbackRouteName: widget.fallbackRouteName,
@@ -270,10 +293,12 @@ class StudentLiveTrackingScreen extends StatefulWidget {
     super.key,
     required this.session,
     this.apiClient = const ApiClient(),
+    this.busSelection,
   });
 
   final AuthSessionData session;
   final ApiClient apiClient;
+  final StudentBusSelectionController? busSelection;
 
   @override
   State<StudentLiveTrackingScreen> createState() =>
@@ -282,24 +307,38 @@ class StudentLiveTrackingScreen extends StatefulWidget {
 
 class _StudentLiveTrackingScreenState extends State<StudentLiveTrackingScreen> {
   LiveTrackingContext? _trackingContext;
+  LiveTrackingRouteDetail? _routeDetail;
   FirebaseFirestore? _firestore;
   Stream<DocumentSnapshot<Map<String, dynamic>>>? _liveStream;
   String? _liveStreamKey;
   int? _selectedBusId;
   bool _isLoadingContext = true;
+  bool _isRefreshingContext = false;
   bool _isConnectingFirebase = false;
+  bool _isLoadingRouteDetail = false;
+  bool _hasFirebaseConnectionError = false;
   String? _errorMessage;
   String? _firebaseMessage;
+  String? _routeDetailError;
 
   @override
   void initState() {
     super.initState();
+    _selectedBusId = widget.busSelection?.value;
+    widget.busSelection?.addListener(_handleSharedBusSelection);
     _loadContext();
+  }
+
+  @override
+  void dispose() {
+    widget.busSelection?.removeListener(_handleSharedBusSelection);
+    super.dispose();
   }
 
   Future<void> _loadContext({bool isRefresh = false}) async {
     setState(() {
       _isLoadingContext = !isRefresh;
+      _isRefreshingContext = isRefresh;
       _errorMessage = null;
       if (isRefresh) {
         _firebaseMessage = null;
@@ -325,10 +364,20 @@ class _StudentLiveTrackingScreenState extends State<StudentLiveTrackingScreen> {
       setState(() {
         _trackingContext = context;
         if (!context.buses.any((bus) => bus.id == _selectedBusId)) {
-          _selectedBusId = null;
+          _selectedBusId =
+              context.buses.any((bus) => bus.id == context.selectedBusId)
+              ? context.selectedBusId
+              : null;
         }
         _syncLiveStream();
       });
+      if (widget.busSelection?.value != _selectedBusId) {
+        widget.busSelection?.value = _selectedBusId;
+      }
+      if (_selectedBusId != null) {
+        unawaited(_connectFirebaseIfNeeded());
+        unawaited(_loadRouteDetail(_selectedBusId!));
+      }
     } on StudentLiveTrackingException catch (exception) {
       if (!mounted) {
         return;
@@ -345,7 +394,10 @@ class _StudentLiveTrackingScreenState extends State<StudentLiveTrackingScreen> {
       });
     } finally {
       if (mounted) {
-        setState(() => _isLoadingContext = false);
+        setState(() {
+          _isLoadingContext = false;
+          _isRefreshingContext = false;
+        });
       }
     }
   }
@@ -358,6 +410,7 @@ class _StudentLiveTrackingScreenState extends State<StudentLiveTrackingScreen> {
     setState(() {
       _isConnectingFirebase = true;
       _firebaseMessage = 'Connecting to live tracking...';
+      _hasFirebaseConnectionError = false;
     });
 
     try {
@@ -392,14 +445,18 @@ class _StudentLiveTrackingScreenState extends State<StudentLiveTrackingScreen> {
       setState(() {
         _firestore = FirebaseFirestore.instanceFor(app: app);
         _syncLiveStream();
-        _firebaseMessage = 'Live tracking is ready.';
+        _firebaseMessage = null;
+        _hasFirebaseConnectionError = false;
       });
     } on StudentLiveTrackingException catch (exception) {
       if (!mounted) {
         return;
       }
 
-      setState(() => _firebaseMessage = exception.message);
+      setState(() {
+        _firebaseMessage = exception.message;
+        _hasFirebaseConnectionError = true;
+      });
     } catch (_) {
       if (!mounted) {
         return;
@@ -407,11 +464,68 @@ class _StudentLiveTrackingScreenState extends State<StudentLiveTrackingScreen> {
 
       setState(() {
         _firebaseMessage = 'Live tracking failed to connect.';
+        _hasFirebaseConnectionError = true;
       });
     } finally {
       if (mounted) {
         setState(() => _isConnectingFirebase = false);
       }
+    }
+  }
+
+  Future<void> _loadRouteDetail(int busId) async {
+    setState(() {
+      _isLoadingRouteDetail = true;
+      _routeDetailError = null;
+    });
+
+    try {
+      final response = await widget.apiClient.get(
+        '/student/buses/$busId/route-detail',
+        token: widget.session.token,
+      );
+      if (!response.isOk) {
+        throw StudentLiveTrackingException(response.message);
+      }
+
+      final detail = LiveTrackingRouteDetail.fromJson(response.body);
+      if (!mounted || _selectedBusId != busId) {
+        return;
+      }
+      setState(() => _routeDetail = detail);
+    } on StudentLiveTrackingException catch (exception) {
+      if (mounted && _selectedBusId == busId) {
+        setState(() => _routeDetailError = exception.message);
+      }
+    } catch (_) {
+      if (mounted && _selectedBusId == busId) {
+        setState(() {
+          _routeDetailError =
+              'Route, pickup points, and ETA are unavailable right now.';
+        });
+      }
+    } finally {
+      if (mounted && _selectedBusId == busId) {
+        setState(() => _isLoadingRouteDetail = false);
+      }
+    }
+  }
+
+  Future<void> _retryLiveTracking() async {
+    if (_isConnectingFirebase) {
+      return;
+    }
+
+    setState(() {
+      _firestore = null;
+      _liveStream = null;
+      _liveStreamKey = null;
+      _firebaseMessage = null;
+      _hasFirebaseConnectionError = false;
+    });
+    await _loadContext(isRefresh: true);
+    if (mounted && _selectedBusId != null) {
+      await _connectFirebaseIfNeeded();
     }
   }
 
@@ -423,9 +537,11 @@ class _StudentLiveTrackingScreenState extends State<StudentLiveTrackingScreen> {
     final context = _trackingContext;
     final selectedBusId = _selectedBusId;
     final firestore = _firestore;
+    final selectedBus = context?.busById(selectedBusId);
 
     if (context == null ||
         selectedBusId == null ||
+        selectedBus?.hasActiveTrip != true ||
         firestore == null ||
         context.barangayId == null) {
       _liveStream = null;
@@ -452,11 +568,51 @@ class _StudentLiveTrackingScreenState extends State<StudentLiveTrackingScreen> {
       _selectedBusId = busId;
       _firebaseMessage = null;
       _syncLiveStream();
+      _routeDetail = null;
+      _routeDetailError = null;
     });
+
+    if (widget.busSelection?.value != busId) {
+      widget.busSelection?.value = busId;
+    }
 
     if (busId != null) {
       unawaited(_connectFirebaseIfNeeded());
+      unawaited(_loadRouteDetail(busId));
     }
+
+    if (widget.busSelection == null) {
+      unawaited(_syncStandaloneSelectedBus(busId));
+    }
+  }
+
+  Future<void> _syncStandaloneSelectedBus(int? busId) async {
+    try {
+      await widget.apiClient.put(
+        '/student/selected-bus',
+        token: widget.session.token,
+        body: {'bus_id': busId},
+      );
+    } catch (_) {
+      // The focused shell synchronizes through Home. Standalone tracking keeps
+      // viewing available and will retry when the user changes the Bus again.
+    }
+  }
+
+  void _handleSharedBusSelection() {
+    final busId = widget.busSelection?.value;
+    if (busId == _selectedBusId) {
+      return;
+    }
+
+    final context = _trackingContext;
+    if (busId != null &&
+        context != null &&
+        !context.buses.any((bus) => bus.id == busId)) {
+      return;
+    }
+
+    _handleBusChanged(busId);
   }
 
   @override
@@ -467,13 +623,14 @@ class _StudentLiveTrackingScreenState extends State<StudentLiveTrackingScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Live Tracking'),
+        bottom: utilityAppBarAccent,
         actions: [
           IconButton(
             tooltip: 'Refresh',
-            onPressed: _isLoadingContext
+            onPressed: _isLoadingContext || _isRefreshingContext
                 ? null
                 : () => _loadContext(isRefresh: true),
-            icon: const Icon(Icons.refresh),
+            icon: UtilityRefreshIcon(isRefreshing: _isRefreshingContext),
           ),
         ],
       ),
@@ -486,27 +643,24 @@ class _StudentLiveTrackingScreenState extends State<StudentLiveTrackingScreen> {
                   padding: const EdgeInsets.all(20),
                   children: [
                     Text(
-                      'Student Live Tracking',
-                      style: Theme.of(context).textTheme.headlineSmall
-                          ?.copyWith(fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
                       'Select a bus to watch its live location and trip status.',
                       style: TextStyle(color: Colors.grey.shade700),
                     ),
                     const SizedBox(height: 20),
                     if (_errorMessage != null)
-                      _StatusBanner(
+                      _TrackingRecoveryState(
                         icon: Icons.error_outline,
+                        title: 'Unable to load tracking details',
                         message: _errorMessage!,
-                        color: Colors.red,
+                        onRetry: _retryLiveTracking,
                       )
                     else if (trackingContext == null)
-                      const _EmptyState(
+                      _EmptyState(
                         icon: Icons.map_outlined,
                         title: 'Live tracking is unavailable',
                         message: 'Try refreshing in a moment.',
+                        actionLabel: 'Retry',
+                        onAction: _retryLiveTracking,
                       )
                     else ...[
                       _BusPickerCard(
@@ -535,11 +689,15 @@ class _StudentLiveTrackingScreenState extends State<StudentLiveTrackingScreen> {
                           message:
                               'Live tracking needs your barangay assignment.',
                         )
+                      else if (selectedBus?.hasActiveTrip == false)
+                        const _EmptyState(
+                          icon: Icons.directions_bus_outlined,
+                          title: 'No active trip',
+                          message:
+                              'This bus is available for selection, but its Driver has not started a trip yet. Pull down or tap Refresh after the trip starts.',
+                        )
                       else ...[
-                        if (selectedBus != null)
-                          _SelectedBusCard(bus: selectedBus),
-                        const SizedBox(height: 16),
-                        if (_firebaseMessage != null)
+                        if (_firebaseMessage != null && !_isConnectingFirebase)
                           _StatusBanner(
                             icon: _firestore == null
                                 ? Icons.info_outline
@@ -549,17 +707,63 @@ class _StudentLiveTrackingScreenState extends State<StudentLiveTrackingScreen> {
                                 ? Colors.orange
                                 : Colors.green,
                           ),
-                        if (_isConnectingFirebase)
+                        if (_hasFirebaseConnectionError &&
+                            !_isConnectingFirebase) ...[
+                          const SizedBox(height: 12),
+                          OutlinedButton.icon(
+                            onPressed: _retryLiveTracking,
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('Retry Live Tracking'),
+                          ),
+                        ],
+                        if (_isConnectingFirebase && _liveBusStream() != null)
                           const Padding(
                             padding: EdgeInsets.only(top: 12),
                             child: LinearProgressIndicator(),
                           ),
+                        if (_isLoadingRouteDetail)
+                          const Padding(
+                            padding: EdgeInsets.only(top: 12),
+                            child: LinearProgressIndicator(),
+                          ),
+                        if (_routeDetailError != null) ...[
+                          const SizedBox(height: 12),
+                          _StatusBanner(
+                            icon: Icons.route_outlined,
+                            message: _routeDetailError!,
+                            color: Colors.orange,
+                          ),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              onPressed: selectedBus == null
+                                  ? null
+                                  : () => _loadRouteDetail(selectedBus.id),
+                              icon: const Icon(Icons.refresh),
+                              label: const Text('Retry Route Details'),
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 16),
                         _LiveBusDocumentView(
                           stream: _liveBusStream(),
+                          showEtaPanel: true,
                           fallbackBusName: selectedBus?.busName,
-                          fallbackRouteName: selectedBus?.routeName,
-                          routeMap: selectedBus?.routeMap,
+                          fallbackRouteName:
+                              _routeDetail?.routeName ?? selectedBus?.routeName,
+                          fallbackDriverName: selectedBus?.driverName,
+                          routeMap:
+                              _routeDetail?.routeMap ?? selectedBus?.routeMap,
+                          activePickupPointId:
+                              trackingContext.activePickupPointId,
+                          activePickupPointLatitude:
+                              trackingContext.activePickupPointLatitude,
+                          activePickupPointLongitude:
+                              trackingContext.activePickupPointLongitude,
+                          pickupPoints:
+                              _routeDetail?.pickupPoints ??
+                              const <PickupPointMapData>[],
+                          onRetry: _retryLiveTracking,
                         ),
                       ],
                     ],
@@ -584,46 +788,67 @@ class _BusPickerCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    LiveTrackingBus? selectedBus;
+    for (final bus in buses) {
+      if (bus.id == selectedBusId) {
+        selectedBus = bus;
+        break;
+      }
+    }
+
     return _SectionCard(
       title: 'Available Buses',
       icon: Icons.directions_bus_outlined,
-      child: DropdownButtonFormField<int?>(
-        initialValue: selectedBusId,
-        decoration: const InputDecoration(
-          labelText: 'Available Buses',
-          prefixIcon: Icon(Icons.directions_bus_outlined),
-        ),
-        hint: const Text('Select Bus'),
-        items: [
-          const DropdownMenuItem<int?>(value: null, child: Text('Select Bus')),
-          for (final bus in buses)
-            DropdownMenuItem<int?>(
-              value: bus.id,
-              child: Text('${bus.busName} - Route: ${bus.routeName}'),
-            ),
-        ],
-        onChanged: onChanged,
-      ),
-    );
-  }
-}
-
-class _SelectedBusCard extends StatelessWidget {
-  const _SelectedBusCard({required this.bus});
-
-  final LiveTrackingBus bus;
-
-  @override
-  Widget build(BuildContext context) {
-    return _SectionCard(
-      title: 'Selected Bus',
-      icon: Icons.route_outlined,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _DetailRow(label: 'Bus', value: bus.busName),
-          _DetailRow(label: 'Route', value: bus.routeName),
-          _DetailRow(label: 'Status', value: bus.status),
+          DropdownButtonFormField<int?>(
+            key: ValueKey<int?>(selectedBusId),
+            initialValue: selectedBusId,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Available Buses',
+              prefixIcon: Icon(Icons.directions_bus_outlined),
+            ),
+            hint: const Text('Select Bus'),
+            items: [
+              const DropdownMenuItem<int?>(
+                value: null,
+                child: Text('Select Bus'),
+              ),
+              for (final bus in buses)
+                DropdownMenuItem<int?>(
+                  value: bus.id,
+                  child: Text(
+                    '${bus.busName} - Route: ${bus.routeName}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+            ],
+            onChanged: onChanged,
+          ),
+          if (selectedBus != null &&
+              _isUsefulDetail(selectedBus.driverName)) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                const Icon(
+                  Icons.person_outline,
+                  size: 20,
+                  color: Color(0xFF146236),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Driver: ${selectedBus.driverName}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );
@@ -647,6 +872,7 @@ class _LiveBusDocumentView extends StatefulWidget {
     this.latestBoardingPickupPointLatitude,
     this.latestBoardingPickupPointLongitude,
     this.pickupPoints = const <PickupPointMapData>[],
+    this.onRetry,
   });
 
   final Stream<DocumentSnapshot<Map<String, dynamic>>>? stream;
@@ -664,6 +890,7 @@ class _LiveBusDocumentView extends StatefulWidget {
   final double? latestBoardingPickupPointLatitude;
   final double? latestBoardingPickupPointLongitude;
   final List<PickupPointMapData> pickupPoints;
+  final VoidCallback? onRetry;
 
   @override
   State<_LiveBusDocumentView> createState() => _LiveBusDocumentViewState();
@@ -672,10 +899,13 @@ class _LiveBusDocumentView extends StatefulWidget {
 class _LiveBusDocumentViewState extends State<_LiveBusDocumentView> {
   LiveBusSnapshot? _lastData;
   Timer? _freshnessTimer;
+  Timer? _connectionWaitTimer;
+  bool _connectionWaitTimedOut = false;
 
   @override
   void initState() {
     super.initState();
+    _startConnectionWaitTimer();
     _freshnessTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (mounted && _lastData != null) {
         setState(() {});
@@ -684,8 +914,32 @@ class _LiveBusDocumentViewState extends State<_LiveBusDocumentView> {
   }
 
   @override
+  void didUpdateWidget(_LiveBusDocumentView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.stream != widget.stream) {
+      _lastData = null;
+      _startConnectionWaitTimer();
+    }
+  }
+
+  void _startConnectionWaitTimer() {
+    _connectionWaitTimer?.cancel();
+    _connectionWaitTimedOut = false;
+    if (widget.stream == null) {
+      return;
+    }
+
+    _connectionWaitTimer = Timer(const Duration(seconds: 8), () {
+      if (mounted) {
+        setState(() => _connectionWaitTimedOut = true);
+      }
+    });
+  }
+
+  @override
   void dispose() {
     _freshnessTimer?.cancel();
+    _connectionWaitTimer?.cancel();
     super.dispose();
   }
 
@@ -693,10 +947,12 @@ class _LiveBusDocumentViewState extends State<_LiveBusDocumentView> {
   Widget build(BuildContext context) {
     final liveStream = widget.stream;
     if (liveStream == null) {
-      return const _EmptyState(
+      return _EmptyState(
         icon: Icons.cloud_sync_outlined,
         title: 'Connecting to live tracking',
         message: 'Please wait while the bus location feed opens.',
+        actionLabel: widget.onRetry == null ? null : 'Retry',
+        onAction: widget.onRetry,
       );
     }
 
@@ -704,10 +960,12 @@ class _LiveBusDocumentViewState extends State<_LiveBusDocumentView> {
       stream: liveStream,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
-          return const _StatusBanner(
-            icon: Icons.error_outline,
-            message: 'Live tracking failed to connect.',
-            color: Colors.red,
+          return _TrackingRecoveryState(
+            icon: Icons.cloud_off_outlined,
+            title: 'Live location unavailable',
+            message:
+                'Check your internet connection, then try opening the location feed again.',
+            onRetry: widget.onRetry,
           );
         }
 
@@ -732,6 +990,17 @@ class _LiveBusDocumentViewState extends State<_LiveBusDocumentView> {
             );
           }
 
+          if (_connectionWaitTimedOut) {
+            return _EmptyState(
+              icon: Icons.location_off_outlined,
+              title: 'No live update for this bus',
+              message:
+                  'The Driver may not have an active trip yet. Check again after the trip starts.',
+              actionLabel: widget.onRetry == null ? null : 'Check Again',
+              onAction: widget.onRetry,
+            );
+          }
+
           return const Center(
             child: Padding(
               padding: EdgeInsets.all(24),
@@ -740,12 +1009,17 @@ class _LiveBusDocumentViewState extends State<_LiveBusDocumentView> {
           );
         }
 
+        _connectionWaitTimer?.cancel();
+
         final document = snapshot.data;
         if (document == null || !document.exists || document.data() == null) {
-          return const _EmptyState(
+          return _EmptyState(
             icon: Icons.location_off_outlined,
             title: 'No live location yet for this bus',
-            message: 'Location will appear here once the active trip updates.',
+            message:
+                'Location will appear after the assigned Driver starts sending updates for an active trip.',
+            actionLabel: widget.onRetry == null ? null : 'Check Again',
+            onAction: widget.onRetry,
           );
         }
 
@@ -755,6 +1029,42 @@ class _LiveBusDocumentViewState extends State<_LiveBusDocumentView> {
           fallbackRouteName: widget.fallbackRouteName,
           fallbackDriverName: widget.fallbackDriverName,
         );
+
+        if (!liveData.hasActiveTrip) {
+          _lastData = null;
+          return _EmptyState(
+            icon: Icons.directions_bus_outlined,
+            title: 'No active trip',
+            message:
+                'The saved route remains available. Live Bus location and ETA will appear after the Driver starts the Trip.',
+            actionLabel: widget.onRetry == null ? null : 'Refresh',
+            onAction: widget.onRetry,
+          );
+        }
+
+        final lastData = _lastData;
+        if (lastData != null &&
+            !shouldAcceptLiveLocationSnapshot(
+              incomingTimestamp: liveData.lastLocationTimestamp,
+              lastAcceptedTimestamp: lastData.lastLocationTimestamp,
+            )) {
+          return _LiveBusCard(
+            data: lastData,
+            compact: widget.compact,
+            showDriverInSummary: widget.showDriverInSummary,
+            showEtaPanel: widget.showEtaPanel,
+            routeMap: widget.routeMap,
+            activePickupPointId: widget.activePickupPointId,
+            activePickupPointLatitude: widget.activePickupPointLatitude,
+            activePickupPointLongitude: widget.activePickupPointLongitude,
+            latestBoardingPickupPointId: widget.latestBoardingPickupPointId,
+            latestBoardingPickupPointLatitude:
+                widget.latestBoardingPickupPointLatitude,
+            latestBoardingPickupPointLongitude:
+                widget.latestBoardingPickupPointLongitude,
+            pickupPoints: widget.pickupPoints,
+          );
+        }
         _lastData = liveData;
 
         return _LiveBusCard(
@@ -810,39 +1120,41 @@ class _LiveBusCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final freshness = data.freshness;
-    final freshnessColor = switch (freshness) {
+    final MaterialColor freshnessColor = switch (freshness) {
       LocationFreshness.fresh => Colors.green,
       LocationFreshness.delayed => Colors.blue,
-      LocationFreshness.stale => Colors.orange.shade800,
+      LocationFreshness.stale => Colors.orange,
       LocationFreshness.veryStale => Colors.red,
       LocationFreshness.unavailable => Colors.blueGrey,
     };
     final freshnessMessage = switch (freshness) {
-      LocationFreshness.fresh =>
-        'Live — location updated within the last 20 seconds.',
+      LocationFreshness.fresh => 'Live location',
       LocationFreshness.delayed =>
         'Updating slowly — the last location is 20–60 seconds old.',
       LocationFreshness.stale =>
         'Last known location — no update for more than 1 minute.',
       LocationFreshness.veryStale =>
         'Very stale — no location update for more than 5 minutes. Showing the last known location.',
-      LocationFreshness.unavailable => 'Waiting for a location timestamp.',
+      LocationFreshness.unavailable => 'Location timestamp unavailable.',
     };
     final visibleSummary = <Widget>[
       _OperationalStatusPanel(status: data.tripStatus),
       const SizedBox(height: 12),
       if (!data.hasLocation)
-        const _DetailRow(label: 'Location', value: 'Waiting for live location'),
-      _DetailRow(label: 'Bus', value: data.busName),
-      if (_isUsefulDetail(data.driverName))
-        _DetailRow(label: 'Driver', value: data.driverName),
-      _DetailRow(label: 'Route', value: data.routeName),
+        _DetailRow(
+          label: 'Location',
+          value: data.isTripEnded
+              ? 'No location recorded for this trip'
+              : 'Waiting for live location',
+        ),
       if (_isUsefulDetail(data.lastLocationAt))
         _DetailRow(label: 'Last Updated', value: data.lastLocationAt),
     ];
     final locationDetails = <Widget>[
       if (_isUsefulDetail(data.driverName) && (showDriverInSummary || !compact))
         _LocationDetailRow(label: 'Driver', value: data.driverName),
+      if (_isUsefulDetail(data.routeName))
+        _LocationDetailRow(label: 'Route', value: data.routeName),
       if (_isUsefulDetail(data.tripStatus))
         _LocationDetailRow(label: 'Trip', value: data.tripStatus),
       if (_isUsefulDetail(data.tripDirection))
@@ -857,13 +1169,20 @@ class _LiveBusCard extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (!compact) ...[
+        if (!compact &&
+            ((data.isTripEnded && data.hasLocation) ||
+                (data.hasActiveTrip &&
+                    freshness != LocationFreshness.fresh))) ...[
           _StatusBanner(
-            icon: freshness == LocationFreshness.fresh
+            icon: data.isTripEnded
+                ? Icons.flag_outlined
+                : freshness == LocationFreshness.fresh
                 ? Icons.check_circle_outline
                 : Icons.history_toggle_off_outlined,
-            message: freshnessMessage,
-            color: freshnessColor,
+            message: data.isTripEnded
+                ? 'This trip has ended. The map shows the last location received from the server.'
+                : freshnessMessage,
+            color: data.isTripEnded ? Colors.blueGrey : freshnessColor,
           ),
           const SizedBox(height: 16),
         ],
@@ -903,7 +1222,11 @@ class _LiveBusCard extends StatelessWidget {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      data.hasLocation ? 'Live Location' : 'Waiting for GPS',
+                      data.hasLocation
+                          ? 'Live Location'
+                          : data.isTripEnded
+                          ? 'Trip Summary'
+                          : 'Waiting for GPS',
                       style: Theme.of(context).textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.w700,
                       ),
@@ -919,6 +1242,7 @@ class _LiveBusCard extends StatelessWidget {
                     context,
                   ).copyWith(dividerColor: Colors.transparent),
                   child: ExpansionTile(
+                    key: const PageStorageKey<String>('live-location-details'),
                     dense: true,
                     tilePadding: EdgeInsets.zero,
                     childrenPadding: const EdgeInsets.only(bottom: 4),
@@ -1298,8 +1622,24 @@ class _LiveMapPanelState extends State<_LiveMapPanel>
         activeRequestPickupPoint ??
         latestBoardingPickupPoint;
 
+    if (!data.hasActiveTrip && !data.isTripEnded) {
+      return _LocationFallbackPanel(
+        data: data,
+        compact: compact,
+        title: 'No active trip',
+        message:
+            'The live map will appear after the Driver starts an active trip.',
+      );
+    }
+
     if (position == null) {
-      return _LocationFallbackPanel(data: data, compact: compact);
+      return _LocationFallbackPanel(
+        data: data,
+        compact: compact,
+        message: data.isTripEnded
+            ? 'This trip ended before a usable location was received.'
+            : null,
+      );
     }
 
     if (!_canRenderGoogleMap) {
@@ -1344,7 +1684,7 @@ class _LiveMapPanelState extends State<_LiveMapPanel>
         ClipRRect(
           borderRadius: BorderRadius.circular(8),
           child: SizedBox(
-            height: compact ? 300 : 320,
+            height: compact ? 300 : 380,
             child: Stack(
               fit: StackFit.expand,
               children: [
@@ -1482,15 +1822,21 @@ class _LiveMapPanelState extends State<_LiveMapPanel>
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(
-                              Icons.my_location_outlined,
+                              data.isTripEnded
+                                  ? Icons.flag_outlined
+                                  : Icons.my_location_outlined,
                               size: 18,
-                              color: data.isStale
+                              color: data.isTripEnded
+                                  ? Colors.blueGrey.shade700
+                                  : data.isStale
                                   ? Colors.grey.shade700
                                   : const Color(0xFF146236),
                             ),
                             SizedBox(width: 6),
                             Text(
-                              data.isStale
+                              data.isTripEnded
+                                  ? 'Trip ended • last known location'
+                                  : data.isStale
                                   ? 'Showing last known location'
                                   : 'Bus location is updating',
                               style: const TextStyle(
@@ -2088,59 +2434,64 @@ LatLngBounds _boundsForLatLngs(List<LatLng> points) {
 }
 
 Future<BitmapDescriptor> _createBusMarkerIcon() async {
-  const markerWidth = 42.0;
+  const markerWidth = 44.0;
   const markerHeight = 42.0;
-  const busBody = Rect.fromLTWH(4, 6, 34, 26);
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder);
-
   final shadowPaint = Paint()
     ..color = const Color(0x3D000000)
-    ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4);
-  canvas.drawOval(const Rect.fromLTWH(8, 34, 26, 6), shadowPaint);
+    ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2);
+  canvas.drawOval(const Rect.fromLTWH(5, 34, 35, 5), shadowPaint);
 
-  final outlinePaint = Paint()..color = const Color(0xFF6D3F00);
-  canvas.drawRRect(
-    RRect.fromRectAndRadius(busBody.inflate(1.5), const Radius.circular(7)),
-    outlinePaint,
-  );
-
-  final bodyPaint = Paint()..color = const Color(0xFFFFB300);
-  canvas.drawRRect(
-    RRect.fromRectAndRadius(busBody, const Radius.circular(6)),
-    bodyPaint,
-  );
-
-  final windshieldPaint = Paint()..color = const Color(0xFFFFF8E1);
+  final busPaint = Paint()..color = const Color(0xFFFFB300);
   canvas.drawRRect(
     RRect.fromRectAndRadius(
-      const Rect.fromLTWH(8, 10, 26, 9),
+      const Rect.fromLTWH(3, 8, 35, 25),
+      const Radius.circular(5),
+    ),
+    busPaint,
+  );
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(
+      const Rect.fromLTWH(35, 17, 7, 16),
       const Radius.circular(3),
     ),
-    windshieldPaint,
+    busPaint,
   );
 
-  final dividerPaint = Paint()
-    ..color = const Color(0xFF6D3F00)
-    ..strokeWidth = 1.2;
-  canvas.drawLine(const Offset(21, 10), const Offset(21, 19), dividerPaint);
-
-  final signPaint = Paint()..color = const Color(0xFFFFFFFF);
+  final windowPaint = Paint()..color = const Color(0xFFEAF7FA);
+  for (final left in <double>[7, 15, 23]) {
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(left, 12, 6, 8),
+        const Radius.circular(1.5),
+      ),
+      windowPaint,
+    );
+  }
   canvas.drawRRect(
     RRect.fromRectAndRadius(
-      const Rect.fromLTWH(11, 22, 20, 4),
-      const Radius.circular(2),
+      const Rect.fromLTWH(31, 12, 5, 8),
+      const Radius.circular(1.5),
     ),
-    signPaint,
+    windowPaint,
+  );
+  canvas.drawRect(
+    const Rect.fromLTWH(4, 23, 37, 2),
+    Paint()..color = const Color(0xFF5E4300),
+  );
+  canvas.drawCircle(
+    const Offset(40, 27),
+    1.8,
+    Paint()..color = const Color(0xFFFFF3B0),
   );
 
-  final wheelPaint = Paint()..color = const Color(0xFF263238);
-  canvas.drawCircle(const Offset(13, 34), 4.8, wheelPaint);
-  canvas.drawCircle(const Offset(29, 34), 4.8, wheelPaint);
-
-  final hubPaint = Paint()..color = const Color(0xFFCFD8DC);
-  canvas.drawCircle(const Offset(13, 34), 1.7, hubPaint);
-  canvas.drawCircle(const Offset(29, 34), 1.7, hubPaint);
+  final wheelPaint = Paint()..color = const Color(0xFF26352C);
+  canvas.drawCircle(const Offset(12, 33), 4, wheelPaint);
+  canvas.drawCircle(const Offset(34, 33), 4, wheelPaint);
+  final hubPaint = Paint()..color = const Color(0xFFB7C2BB);
+  canvas.drawCircle(const Offset(12, 33), 1.7, hubPaint);
+  canvas.drawCircle(const Offset(34, 33), 1.7, hubPaint);
 
   final picture = recorder.endRecording();
   final image = await picture.toImage(
@@ -2235,11 +2586,13 @@ class _LocationFallbackPanel extends StatelessWidget {
   const _LocationFallbackPanel({
     required this.data,
     required this.compact,
+    this.title,
     this.message,
   });
 
   final LiveBusSnapshot data;
   final bool compact;
+  final String? title;
   final String? message;
 
   @override
@@ -2265,7 +2618,12 @@ class _LocationFallbackPanel extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           Text(
-            data.hasLocation ? data.busName : 'Waiting for live location',
+            title ??
+                (data.hasLocation
+                    ? data.busName
+                    : data.isTripEnded
+                    ? 'No location recorded'
+                    : 'Waiting for live location'),
             textAlign: TextAlign.center,
             style: Theme.of(
               context,
@@ -2276,6 +2634,8 @@ class _LocationFallbackPanel extends StatelessWidget {
             message ??
                 (data.hasLocation
                     ? '${data.latitude}, ${data.longitude}'
+                    : data.isTripEnded
+                    ? 'This trip ended before a usable location was received.'
                     : 'Location will appear here once the bus starts updating.'),
             textAlign: TextAlign.center,
             style: TextStyle(color: Colors.grey.shade700),
@@ -2369,11 +2729,15 @@ class _EmptyState extends StatelessWidget {
     required this.icon,
     required this.title,
     required this.message,
+    this.actionLabel,
+    this.onAction,
   });
 
   final IconData icon;
   final String title;
   final String message;
+  final String? actionLabel;
+  final VoidCallback? onAction;
 
   @override
   Widget build(BuildContext context) {
@@ -2401,8 +2765,41 @@ class _EmptyState extends StatelessWidget {
             textAlign: TextAlign.center,
             style: TextStyle(color: Colors.grey.shade700),
           ),
+          if (actionLabel != null && onAction != null) ...[
+            const SizedBox(height: 14),
+            OutlinedButton.icon(
+              onPressed: onAction,
+              icon: const Icon(Icons.refresh),
+              label: Text(actionLabel!),
+            ),
+          ],
         ],
       ),
+    );
+  }
+}
+
+class _TrackingRecoveryState extends StatelessWidget {
+  const _TrackingRecoveryState({
+    required this.icon,
+    required this.title,
+    required this.message,
+    this.onRetry,
+  });
+
+  final IconData icon;
+  final String title;
+  final String message;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return _EmptyState(
+      icon: icon,
+      title: title,
+      message: message,
+      actionLabel: onRetry == null ? null : 'Retry',
+      onAction: onRetry,
     );
   }
 }
@@ -2493,17 +2890,36 @@ bool _isUsefulDetail(String value) {
 }
 
 class LiveTrackingContext {
-  const LiveTrackingContext({required this.barangayId, required this.buses});
+  const LiveTrackingContext({
+    required this.barangayId,
+    required this.selectedBusId,
+    required this.buses,
+    required this.activePickupPointId,
+    required this.activePickupPointLatitude,
+    required this.activePickupPointLongitude,
+  });
 
   final int? barangayId;
+  final int? selectedBusId;
   final List<LiveTrackingBus> buses;
+  final int? activePickupPointId;
+  final double? activePickupPointLatitude;
+  final double? activePickupPointLongitude;
 
   factory LiveTrackingContext.fromJson(Map<String, dynamic> json) {
     final student = _asMap(json['student']);
+    final waitingState = _asMap(json['active_waiting_state']);
+    final pickupPoint = _asMap(waitingState['pickup_point']);
 
     return LiveTrackingContext(
       barangayId: _intOrNull(student['barangay_id']),
+      selectedBusId: _intOrNull(student['selected_bus_id']),
       buses: _listOf(json['available_buses'], LiveTrackingBus.fromJson),
+      activePickupPointId: _intOrNull(
+        waitingState['pickup_point_id'] ?? pickupPoint['id'],
+      ),
+      activePickupPointLatitude: _doubleOrNull(pickupPoint['latitude']),
+      activePickupPointLongitude: _doubleOrNull(pickupPoint['longitude']),
     );
   }
 
@@ -2522,12 +2938,50 @@ class LiveTrackingContext {
   }
 }
 
+class LiveTrackingRouteDetail {
+  const LiveTrackingRouteDetail({
+    required this.routeName,
+    required this.routeMap,
+    required this.pickupPoints,
+  });
+
+  final String routeName;
+  final RouteMapData routeMap;
+  final List<PickupPointMapData> pickupPoints;
+
+  factory LiveTrackingRouteDetail.fromJson(Map<String, dynamic> json) {
+    final route = _asMap(json['route']);
+    return LiveTrackingRouteDetail(
+      routeName: _string(route['route_name'], 'Route unavailable'),
+      routeMap: RouteMapData.fromJson(route),
+      pickupPoints: _listOf(json['pickup_points'], (pickupPoint) {
+        return PickupPointMapData(
+          id: _intOrNull(pickupPoint['id']) ?? 0,
+          name: _string(pickupPoint['pickup_point_name'], 'Pickup point'),
+          latitude: _doubleOrNull(pickupPoint['latitude']),
+          longitude: _doubleOrNull(pickupPoint['longitude']),
+          radiusMeters: _doubleOrNull(pickupPoint['radius_meters']),
+          stopOrder: _intOrNull(pickupPoint['stop_order']),
+          distanceFromPreviousMeters: _intOrNull(
+            pickupPoint['distance_from_previous_meters'],
+          ),
+          durationFromPreviousSeconds: _intOrNull(
+            pickupPoint['duration_from_previous_seconds'],
+          ),
+        );
+      }),
+    );
+  }
+}
+
 class LiveTrackingBus {
   const LiveTrackingBus({
     required this.id,
     required this.busName,
     required this.routeName,
     required this.status,
+    required this.driverName,
+    required this.hasActiveTrip,
     required this.routeMap,
   });
 
@@ -2535,6 +2989,8 @@ class LiveTrackingBus {
   final String busName;
   final String routeName;
   final String status;
+  final String driverName;
+  final bool hasActiveTrip;
   final RouteMapData? routeMap;
 
   factory LiveTrackingBus.fromJson(Map<String, dynamic> json) {
@@ -2545,6 +3001,8 @@ class LiveTrackingBus {
       busName: _string(json['bus_name'], 'Bus'),
       routeName: _string(route['route_name'], 'Route unavailable'),
       status: _string(json['status'], 'Status unavailable'),
+      driverName: _string(_asMap(json['driver'])['full_name']),
+      hasActiveTrip: json['has_active_trip'] == true,
       routeMap: route.isEmpty ? null : RouteMapData.fromJson(route),
     );
   }
@@ -2674,6 +3132,12 @@ class LiveBusSnapshot {
   bool get isStale =>
       freshness == LocationFreshness.stale ||
       freshness == LocationFreshness.veryStale;
+  bool get isTripEnded => tripStatus.trim().toLowerCase() == 'ended';
+  bool get hasActiveTrip {
+    final normalized = tripStatus.trim().toLowerCase();
+    return normalized != 'available' && normalized != 'ended';
+  }
+
   LatLng? get latLng {
     final lat = double.tryParse(latitude);
     final lng = double.tryParse(longitude);
@@ -2722,8 +3186,12 @@ class LiveBusSnapshot {
       longitude: _coordinateLabel(longitude),
       speedKmh: speedKmh,
       speed: _speedLabel(json['current_speed_kmh']),
-      lastLocationAt: _timestampLabel(json['last_location_at']),
-      lastLocationTimestamp: _timestampDateTime(json['last_location_at']),
+      lastLocationAt: _timestampLabel(
+        json['last_location_at'] ?? json['last_location_updated_at'],
+      ),
+      lastLocationTimestamp: _timestampDateTime(
+        json['last_location_at'] ?? json['last_location_updated_at'],
+      ),
       lastSyncedAt: _timestampLabel(json['last_synced_at']),
       hasLocation: hasLocation,
     );

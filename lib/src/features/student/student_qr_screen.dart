@@ -5,6 +5,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../services/api_client.dart';
 import '../../services/auth_session.dart';
+import '../../shared/widgets/utility_app_bar_accent.dart';
 
 class StudentQrScreen extends StatefulWidget {
   const StudentQrScreen({
@@ -145,6 +146,45 @@ class _StudentQrScreenState extends State<StudentQrScreen> {
     }
   }
 
+  Future<void> _replaceDynamicQr() async {
+    final activeToken = _qrData?.activeQrToken;
+    if (activeToken != null && !activeToken.isExpired) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Replace Dynamic QR?'),
+          content: const Text(
+            'Your current Dynamic QR will stop working immediately.',
+          ),
+          actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+          actions: [
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Get New QR'),
+              ),
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancel'),
+              ),
+            ),
+          ],
+        ),
+      );
+
+      if (confirmed != true || !mounted) {
+        return;
+      }
+    }
+
+    await _refreshQrToken();
+  }
+
   Future<void> _saveReusableQr({required bool replace}) async {
     if (_isSavingReusable) {
       return;
@@ -258,12 +298,13 @@ class _StudentQrScreenState extends State<StudentQrScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Student QR Boarding'),
+        title: const Text('My Boarding QR'),
+        bottom: utilityAppBarAccent,
         actions: [
           IconButton(
             tooltip: 'Reload QR',
             onPressed: _isLoading || _isRefreshing ? null : _loadQrToken,
-            icon: const Icon(Icons.refresh),
+            icon: UtilityRefreshIcon(isRefreshing: _isLoading || _isRefreshing),
           ),
         ],
       ),
@@ -345,7 +386,7 @@ class _StudentQrScreenState extends State<StudentQrScreen> {
                                     _ActiveQrCard(
                                       token: data.activeQrToken!,
                                       isRefreshing: _isRefreshing,
-                                      onRefresh: _refreshQrToken,
+                                      onRefresh: _replaceDynamicQr,
                                     )
                                   else
                                     _QrEmptyState(
@@ -509,9 +550,8 @@ class StudentQrToken {
     final local = expiry.toLocal();
     final hour = local.hour % 12 == 0 ? 12 : local.hour % 12;
     final minute = local.minute.toString().padLeft(2, '0');
-    final second = local.second.toString().padLeft(2, '0');
     final period = local.hour >= 12 ? 'PM' : 'AM';
-    return '${local.year}-${local.month.toString().padLeft(2, '0')}-${local.day.toString().padLeft(2, '0')} $hour:$minute:$second $period';
+    return '$hour:$minute $period';
   }
 }
 
@@ -526,10 +566,10 @@ class _QrHeader extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Student QR Boarding',
+          'Ready for boarding',
           style: Theme.of(
             context,
-          ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
+          ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
         ),
         const SizedBox(height: 6),
         Text(
@@ -538,9 +578,34 @@ class _QrHeader extends StatelessWidget {
         ),
         if (data != null) ...[
           const SizedBox(height: 12),
-          Text('Student: ${data!.student.fullName}'),
-          Text('Student ID: ${data!.student.studentIdNumber}'),
-          Text('Approval: ${data!.student.approvalStatus}'),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: const Color(0xFFEAF4EE),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.green.shade100),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                children: [
+                  const Icon(Icons.school_outlined, color: Color(0xFF146236)),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          data!.student.fullName,
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                        Text('Student ID: ${data!.student.studentIdNumber}'),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ],
       ],
     );
@@ -560,64 +625,35 @@ class _ActiveQrCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (token.isExpired) {
+      return _QrMessageCard(
+        icon: Icons.timer_off_outlined,
+        message: 'This Dynamic QR has expired. Get a new one before boarding.',
+        color: Colors.orange,
+        action: _GenerateButton(
+          isRefreshing: isRefreshing,
+          onPressed: onRefresh,
+          label: 'Get New QR',
+        ),
+      );
+    }
+
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.grey.shade200),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Center(
-                  child: QrImageView(
-                    data: token.token,
-                    version: QrVersions.auto,
-                    size: 230,
-                    backgroundColor: Colors.white,
-                  ),
-                ),
-              ),
-            ),
+            _QrCodePanel(data: token.token),
             const SizedBox(height: 16),
-            _QrDetailRow(
-              label: 'Token Status',
-              value: token.isExpired ? 'Expired' : 'Active',
-            ),
-            _QrDetailRow(label: 'Expires At', value: token.expiresAtLabel),
+            _QrDetailRow(label: 'Valid Until', value: token.expiresAtLabel),
             _QrDetailRow(label: 'Time Remaining', value: token.remainingLabel),
-            const SizedBox(height: 12),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: Colors.grey.shade50,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.grey.shade200),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'QR Token',
-                      style: TextStyle(
-                        color: Colors.grey.shade700,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    SelectableText(token.token),
-                  ],
-                ),
-              ),
-            ),
             const SizedBox(height: 16),
-            _GenerateButton(isRefreshing: isRefreshing, onPressed: onRefresh),
+            _GenerateButton(
+              isRefreshing: isRefreshing,
+              onPressed: onRefresh,
+              label: 'Get New QR',
+            ),
           ],
         ),
       ),
@@ -783,22 +819,7 @@ class _ReusableQrCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.grey.shade200),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: QrImageView(
-                  data: currentCredential.token,
-                  version: QrVersions.auto,
-                  size: 230,
-                  backgroundColor: Colors.white,
-                ),
-              ),
-            ),
+            _QrCodePanel(data: currentCredential.token),
             const SizedBox(height: 12),
             const Text(
               'The Driver still verifies your account, barangay, active trip, and existing boarding record.',
@@ -881,10 +902,15 @@ class _QrMessageCard extends StatelessWidget {
 }
 
 class _GenerateButton extends StatelessWidget {
-  const _GenerateButton({required this.isRefreshing, required this.onPressed});
+  const _GenerateButton({
+    required this.isRefreshing,
+    required this.onPressed,
+    required this.label,
+  });
 
   final bool isRefreshing;
   final VoidCallback onPressed;
+  final String label;
 
   @override
   Widget build(BuildContext context) {
@@ -897,8 +923,39 @@ class _GenerateButton extends StatelessWidget {
               child: CircularProgressIndicator(strokeWidth: 2),
             )
           : const Icon(Icons.refresh),
-      label: Text(
-        isRefreshing ? 'Refreshing...' : 'Generate / Refresh QR Token',
+      label: Text(isRefreshing ? 'Generating...' : label),
+    );
+  }
+}
+
+class _QrCodePanel extends StatelessWidget {
+  const _QrCodePanel({required this.data});
+
+  final String data;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.grey.shade200),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final size = constraints.maxWidth.clamp(160.0, 230.0).toDouble();
+            return Center(
+              child: QrImageView(
+                data: data,
+                version: QrVersions.auto,
+                size: size,
+                backgroundColor: Colors.white,
+              ),
+            );
+          },
+        ),
       ),
     );
   }

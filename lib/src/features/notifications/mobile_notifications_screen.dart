@@ -2,16 +2,72 @@ import 'package:flutter/material.dart';
 
 import '../../services/api_client.dart';
 import '../../services/auth_session.dart';
+import '../../shared/widgets/utility_app_bar_accent.dart';
+
+class MobileNotificationsController extends ChangeNotifier {
+  Future<void> Function()? _refreshCallback;
+  bool _isRefreshing = false;
+  bool _isDisposed = false;
+
+  bool get isRefreshing => _isRefreshing;
+  bool get canRefresh => _refreshCallback != null && !_isRefreshing;
+
+  Future<void> refresh() async {
+    final callback = _refreshCallback;
+    if (callback == null || _isRefreshing) {
+      return;
+    }
+
+    _isRefreshing = true;
+    if (!_isDisposed) {
+      notifyListeners();
+    }
+    try {
+      await callback();
+    } finally {
+      _isRefreshing = false;
+      if (!_isDisposed) {
+        notifyListeners();
+      }
+    }
+  }
+
+  void attach(Future<void> Function() callback) {
+    if (_isDisposed) {
+      return;
+    }
+    _refreshCallback = callback;
+    notifyListeners();
+  }
+
+  void detach() {
+    _refreshCallback = null;
+    if (!_isDisposed) {
+      notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    _isDisposed = true;
+    _refreshCallback = null;
+    super.dispose();
+  }
+}
 
 class MobileNotificationsScreen extends StatefulWidget {
   const MobileNotificationsScreen({
     super.key,
     required this.session,
     this.apiClient = const ApiClient(),
+    this.embedded = false,
+    this.controller,
   });
 
   final AuthSessionData session;
   final ApiClient apiClient;
+  final bool embedded;
+  final MobileNotificationsController? controller;
 
   @override
   State<MobileNotificationsScreen> createState() =>
@@ -29,8 +85,26 @@ class _MobileNotificationsScreenState extends State<MobileNotificationsScreen> {
   @override
   void initState() {
     super.initState();
+    widget.controller?.attach(_refreshFromController);
     _loadNotifications();
   }
+
+  @override
+  void didUpdateWidget(covariant MobileNotificationsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?.detach();
+      widget.controller?.attach(_refreshFromController);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller?.detach();
+    super.dispose();
+  }
+
+  Future<void> _refreshFromController() => _loadNotifications(isRefresh: true);
 
   Future<void> _loadNotifications({bool isRefresh = false}) async {
     if (isRefresh) {
@@ -93,23 +167,22 @@ class _MobileNotificationsScreenState extends State<MobileNotificationsScreen> {
         return AlertDialog(
           title: const Text('Remove notification?'),
           content: const Text('Remove this notification from your inbox?'),
+          actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
           actions: [
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => Navigator.of(context).pop(false),
-                    child: const Text('Cancel'),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: FilledButton(
-                    onPressed: () => Navigator.of(context).pop(true),
-                    child: const Text('Remove'),
-                  ),
-                ),
-              ],
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: () => Navigator.of(context).pop(true),
+                child: const Text('Remove'),
+              ),
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('Cancel'),
+              ),
             ),
           ],
         );
@@ -180,74 +253,64 @@ class _MobileNotificationsScreenState extends State<MobileNotificationsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final body = SafeArea(
+      top: !widget.embedded,
+      child: RefreshIndicator(
+        onRefresh: () => _loadNotifications(isRefresh: true),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+          children: [
+            if (_isLoading)
+              const _LoadingCard()
+            else if (_errorMessage != null)
+              _InboxStateCard(
+                icon: Icons.error_outline,
+                title: 'Unable to load notifications.',
+                message: _errorMessage!,
+                actionLabel: 'Try again',
+                onAction: _loadNotifications,
+              )
+            else if (_notifications.isEmpty)
+              const _InboxStateCard(
+                icon: Icons.notifications_none_outlined,
+                title: 'No notifications yet',
+                message: 'Alerts and status updates will appear here.',
+              )
+            else
+              for (final notification in _notifications) ...[
+                _NotificationCard(
+                  notification: notification,
+                  isDismissing: _dismissingNotificationId == notification.id,
+                  onDismiss: () => _confirmDismissNotification(notification),
+                ),
+                if (notification != _notifications.last)
+                  const SizedBox(height: 12),
+              ],
+          ],
+        ),
+      ),
+    );
+
+    if (widget.embedded) {
+      return body;
+    }
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Notifications'),
+        bottom: utilityAppBarAccent,
         actions: [
           IconButton(
             tooltip: 'Refresh',
             onPressed: _isLoading || _isRefreshing
                 ? null
                 : () => _loadNotifications(isRefresh: true),
-            icon: _isRefreshing
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.refresh),
+            icon: UtilityRefreshIcon(isRefreshing: _isRefreshing),
           ),
         ],
       ),
-      body: SafeArea(
-        child: RefreshIndicator(
-          onRefresh: () => _loadNotifications(isRefresh: true),
-          child: ListView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.all(20),
-            children: [
-              Text(
-                'Notification Inbox',
-                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Recent school service alerts saved by the system.',
-                style: TextStyle(color: Colors.grey.shade700),
-              ),
-              const SizedBox(height: 16),
-              if (_isLoading)
-                const _LoadingCard()
-              else if (_errorMessage != null)
-                _InboxStateCard(
-                  icon: Icons.error_outline,
-                  title: 'Unable to load notifications.',
-                  message: _errorMessage!,
-                  actionLabel: 'Try again',
-                  onAction: _loadNotifications,
-                )
-              else if (_notifications.isEmpty)
-                const _InboxStateCard(
-                  icon: Icons.notifications_none_outlined,
-                  title: 'No notifications yet',
-                  message: 'Alerts and status updates will appear here.',
-                )
-              else
-                for (final notification in _notifications) ...[
-                  _NotificationCard(
-                    notification: notification,
-                    isDismissing: _dismissingNotificationId == notification.id,
-                    onDismiss: () => _confirmDismissNotification(notification),
-                  ),
-                  if (notification != _notifications.last)
-                    const SizedBox(height: 12),
-                ],
-            ],
-          ),
-        ),
-      ),
+      body: body,
     );
   }
 }
@@ -302,6 +365,8 @@ class _NotificationCard extends StatelessWidget {
           children: [
             CircleAvatar(
               radius: 20,
+              backgroundColor: const Color(0xFFE1F2E6),
+              foregroundColor: const Color(0xFF146236),
               child: Icon(_notificationIcon(notification.type), size: 20),
             ),
             const SizedBox(width: 12),

@@ -4,7 +4,7 @@ import '../admin/admin_dashboard_screen.dart';
 import '../driver/driver_dashboard_screen.dart';
 import '../parent/parent_dashboard_screen.dart';
 import '../super_admin/super_admin_dashboard_screen.dart';
-import '../student/student_dashboard_screen.dart';
+import '../student/student_navigation_shell.dart';
 import '../../services/auth_session.dart';
 import '../../widgets/privacy_agreement_action.dart';
 
@@ -21,7 +21,7 @@ class RoleHomeScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (session.role == 'student') {
-      return StudentDashboardScreen(session: session, onLogout: onLogout);
+      return StudentNavigationShell(session: session, onLogout: onLogout);
     }
 
     if (session.role == 'admin') {
