@@ -233,14 +233,18 @@ void main() {
     (tester) async {
       await _pumpShell(tester, session: approvedSession);
 
-      await tester.tap(find.text('More'));
+      await tester.tap(
+        find.byType(NavigationDestination).at(StudentDestination.more.index),
+      );
       await tester.pump();
       expect(
         tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
         StudentDestination.more.index,
       );
 
-      await tester.tap(find.text('More'));
+      await tester.tap(
+        find.byType(NavigationDestination).at(StudentDestination.more.index),
+      );
       await tester.pump();
       expect(
         tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
@@ -314,9 +318,14 @@ void main() {
   ) async {
     await _pumpShell(tester, session: approvedSession);
 
+    await tester.scrollUntilVisible(
+      find.text('Schedules & Announcements'),
+      240,
+    );
     expect(find.text('Schedules & Announcements'), findsOneWidget);
     expect(find.text('Morning Schedule'), findsNothing);
 
+    await tester.scrollUntilVisible(find.text('Select Bus'), -240);
     await tester.tap(find.text('Select Bus'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Test Bus - Route: Test Route').last);
@@ -324,7 +333,12 @@ void main() {
 
     expect(find.text('Open Live Tracking'), findsOneWidget);
     await tester.tap(find.text('Open Live Tracking'));
-    await tester.pump();
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.byType(DropdownButtonFormField<int?>),
+      240,
+    );
 
     expect(
       tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,

@@ -42,7 +42,7 @@ void main() {
     expect(find.text('Barangay Health'), findsNothing);
     expect(find.text('Barangay Summary Cards'), findsNothing);
 
-    await tester.tap(find.text('Companies').last);
+    await tester.tap(find.byType(NavigationDestination).at(1));
     await tester.pumpAndSettle();
     expect(find.text('Company Summaries'), findsOneWidget);
     expect(find.text('Alpha School Transport'), findsOneWidget);
@@ -50,29 +50,31 @@ void main() {
     expect(find.text('Company Admins'), findsNothing);
     expect(apiClient.dashboardRequests, 1);
 
-    await tester.tap(find.text('Companies').last);
+    await tester.tap(find.byType(NavigationDestination).at(1));
     await tester.pump();
     expect(apiClient.dashboardRequests, 1);
 
-    await tester.pageBack();
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('Super Admin Dashboard'), findsOneWidget);
 
-    await tester.tap(find.text('Operations'));
+    await tester.tap(find.byType(NavigationDestination).at(2));
     await tester.pumpAndSettle();
     expect(find.text('Buses'), findsOneWidget);
     expect(find.text('Routes'), findsOneWidget);
     expect(find.text('Buses / Routes'), findsNothing);
     expect(find.text('Running now'), findsNothing);
 
-    await tester.tap(find.text('More'));
+    await tester.tap(find.byType(NavigationDestination).at(4));
     await tester.pumpAndSettle();
     expect(find.text('Company Management'), findsOneWidget);
     expect(find.text('Privacy'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Log Out'), 240);
     expect(find.text('Log Out'), findsOneWidget);
     expect(find.text('Create Company'), findsNothing);
     expect(find.text('Delete Company'), findsNothing);
 
+    await tester.scrollUntilVisible(find.text('Profile'), -240);
     await tester.tap(find.text('Profile'));
     await tester.pumpAndSettle();
     expect(find.text('Super Admin details'), findsOneWidget);

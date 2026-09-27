@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../../services/api_client.dart';
@@ -22,6 +23,7 @@ class DriverQrValidationScreen extends StatefulWidget {
 class _DriverQrValidationScreenState extends State<DriverQrValidationScreen> {
   final TextEditingController _tokenController = TextEditingController();
   final MobileScannerController _scannerController = MobileScannerController(
+    autoStart: false,
     formats: const [BarcodeFormat.qrCode],
     detectionSpeed: DetectionSpeed.noDuplicates,
   );
@@ -30,9 +32,12 @@ class _DriverQrValidationScreenState extends State<DriverQrValidationScreen> {
   String? _errorMessage;
   bool _isValidating = false;
   bool _isConfirming = false;
-  bool _scannerPaused = false;
+  bool _scannerPaused = true;
+  bool _scannerStarted = false;
+  bool _cameraPermissionDenied = false;
   bool _qrSheetOpen = false;
-  String? _scannerMessage;
+  String? _scannerMessage =
+      'Select Enable Camera & Start Scanner to request camera access.';
   String? _pendingToken;
   String _pendingScanSource = 'manual';
 
@@ -220,20 +225,29 @@ class _DriverQrValidationScreenState extends State<DriverQrValidationScreen> {
     if (mounted) {
       setState(() {
         _scannerPaused = true;
+        _scannerStarted = false;
         _scannerMessage = message;
       });
     }
   }
 
-  Future<void> _resumeScanner() async {
+  Future<void> _startScanner() async {
     setState(() {
-      _scannerPaused = false;
-      _scannerMessage = 'Point the camera at the student QR code.';
+      _scannerMessage = 'Requesting camera permission...';
       _errorMessage = null;
+      _cameraPermissionDenied = false;
     });
 
     try {
       await _scannerController.start();
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _scannerPaused = false;
+        _scannerStarted = true;
+        _scannerMessage = 'Point the camera at the student QR code.';
+      });
     } on MobileScannerException catch (exception) {
       if (!mounted) {
         return;
@@ -241,10 +255,28 @@ class _DriverQrValidationScreenState extends State<DriverQrValidationScreen> {
 
       setState(() {
         _scannerPaused = true;
-        _scannerMessage = _scannerErrorMessage(exception);
+        _scannerStarted = false;
+        _cameraPermissionDenied =
+            exception.errorCode == MobileScannerErrorCode.permissionDenied;
+        _scannerMessage = driverQrScannerErrorMessage(exception);
       });
     }
   }
+
+  Future<void> _openCameraSettings() async {
+    final opened = await Geolocator.openAppSettings();
+    if (!mounted) {
+      return;
+    }
+
+    setState(() {
+      _scannerMessage = opened
+          ? 'After allowing Camera in App settings, return here and select Try Camera Again.'
+          : 'Open this app in your phone settings, allow Camera, then select Try Camera Again.';
+    });
+  }
+
+  Future<void> _resumeScanner() => _startScanner();
 
   Future<void> _handleScan(BarcodeCapture capture) async {
     if (_isValidating ||
@@ -328,19 +360,31 @@ class _DriverQrValidationScreenState extends State<DriverQrValidationScreen> {
 
   Future<void> _showQrFailureDialog(String message) async {
     if (!mounted) return;
-    await showDialog<void>(
+    final scanAgain = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('QR boarding failed'),
         content: Text(message),
         actions: [
           FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
             child: const Text('Scan Again'),
           ),
         ],
       ),
     );
+
+    if (scanAgain != true || !mounted) {
+      return;
+    }
+
+    setState(() {
+      _errorMessage = null;
+      _pendingToken = null;
+      _tokenController.clear();
+      _scannerMessage = 'Point the camera at the student QR code.';
+    });
+    await _resumeScanner();
   }
 
   Future<void> _showQrFlowSheet() async {
@@ -474,10 +518,13 @@ class _DriverQrValidationScreenState extends State<DriverQrValidationScreen> {
                 controller: _scannerController,
                 isValidating: _isValidating || _isConfirming,
                 isPaused: _scannerPaused,
+                isStarted: _scannerStarted,
+                permissionDenied: _cameraPermissionDenied,
                 canResume: _preview == null && _result == null,
                 message: _scannerMessage,
                 onDetect: _handleScan,
-                onResume: _resumeScanner,
+                onStart: _startScanner,
+                onOpenSettings: _openCameraSettings,
               ),
               const SizedBox(height: 16),
               _QrInputCard(
@@ -580,19 +627,25 @@ class _QrScannerCard extends StatelessWidget {
     required this.controller,
     required this.isValidating,
     required this.isPaused,
+    required this.isStarted,
+    required this.permissionDenied,
     required this.canResume,
     required this.message,
     required this.onDetect,
-    required this.onResume,
+    required this.onStart,
+    required this.onOpenSettings,
   });
 
   final MobileScannerController controller;
   final bool isValidating;
   final bool isPaused;
+  final bool isStarted;
+  final bool permissionDenied;
   final bool canResume;
   final String? message;
   final void Function(BarcodeCapture capture) onDetect;
-  final VoidCallback onResume;
+  final VoidCallback onStart;
+  final VoidCallback onOpenSettings;
 
   @override
   Widget build(BuildContext context) {
@@ -635,7 +688,7 @@ class _QrScannerCard extends StatelessWidget {
                       onDetect: onDetect,
                       errorBuilder: (context, error) {
                         return _ScannerFallback(
-                          message: _scannerErrorMessage(error),
+                          message: driverQrScannerErrorMessage(error),
                         );
                       },
                     ),
@@ -679,16 +732,31 @@ class _QrScannerCard extends StatelessWidget {
               message ?? 'Point the camera at the student QR code.',
               style: TextStyle(color: Colors.grey.shade700),
             ),
-            if (isPaused && !isValidating && canResume) ...[
+            if ((!isStarted || isPaused) && !isValidating && canResume) ...[
               const SizedBox(height: 12),
               SizedBox(
                 width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: onResume,
+                child: FilledButton.icon(
+                  onPressed: onStart,
                   icon: const Icon(Icons.qr_code_scanner_outlined),
-                  label: const Text('Scan Again'),
+                  label: Text(
+                    permissionDenied
+                        ? 'Try Camera Again'
+                        : 'Enable Camera & Start Scanner',
+                  ),
                 ),
               ),
+              if (permissionDenied) ...[
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: onOpenSettings,
+                    icon: const Icon(Icons.settings_outlined),
+                    label: const Text('Open App Settings'),
+                  ),
+                ),
+              ],
             ],
           ],
         ),
@@ -1140,10 +1208,10 @@ String _scanSourceLabel(String value) {
   return _label(value);
 }
 
-String _scannerErrorMessage(MobileScannerException exception) {
+String driverQrScannerErrorMessage(MobileScannerException exception) {
   return switch (exception.errorCode) {
     MobileScannerErrorCode.permissionDenied =>
-      'Camera permission was denied. Allow camera access or use manual token input.',
+      'Camera access is blocked. Allow Camera in this app\'s phone settings, then try again. Manual token input remains available.',
     MobileScannerErrorCode.unsupported =>
       'Camera scanning is not supported on this device. Use manual token input.',
     _ => 'Unable to start the camera scanner. Use manual token input below.',

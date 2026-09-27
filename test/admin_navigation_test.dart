@@ -44,32 +44,36 @@ void main() {
     expect(find.text('Updates'), findsOneWidget);
     expect(find.text('More'), findsOneWidget);
 
-    await tester.tap(find.text('Overview'));
+    await tester.tap(find.byType(NavigationDestination).at(1));
     await tester.pumpAndSettle();
     expect(find.text('Company Overview'), findsOneWidget);
     expect(apiClient.dashboardRequests, 1);
 
-    await tester.tap(find.text('Overview'));
+    await tester.tap(find.byType(NavigationDestination).at(1));
     await tester.pump();
     expect(apiClient.dashboardRequests, 1);
 
-    await tester.pageBack();
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('Company Admin Dashboard'), findsOneWidget);
 
-    await tester.tap(find.text('More'));
+    await tester.tap(find.byType(NavigationDestination).at(4));
     await tester.pumpAndSettle();
     expect(find.text('Open on Laravel Web'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Privacy'), 240);
     expect(find.text('Privacy'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Log Out'), 240);
     expect(find.text('Log Out'), findsOneWidget);
     expect(find.text('Approve Student'), findsNothing);
     expect(find.text('Delete Driver'), findsNothing);
 
+    await tester.scrollUntilVisible(find.text('Management'), -240);
     await tester.tap(find.text('Management'));
     await tester.pumpAndSettle();
     expect(find.text('Students'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
+    await tester.scrollUntilVisible(find.text('Profile'), -240);
     await tester.tap(find.text('Profile'));
     await tester.pumpAndSettle();
     expect(find.text('Company Admin details'), findsOneWidget);
