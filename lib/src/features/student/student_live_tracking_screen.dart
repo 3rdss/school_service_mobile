@@ -3229,11 +3229,15 @@ class _OperationalStatusPanel extends StatelessWidget {
     final color = switch (normalized) {
       'available' => Colors.green,
       'on the way' => Colors.blue,
-      'at pickup' || 'at school' => Colors.amber.shade800,
+      'at pickup' ||
+      'at school' ||
+      'arrived at pickup' ||
+      'arrived at school' => Colors.amber.shade800,
       'departed' => Colors.deepPurple,
       'ended' => Colors.grey.shade800,
       _ => Colors.blueGrey,
     };
+    const statusTextColor = Colors.black87;
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -3262,6 +3266,7 @@ class _OperationalStatusPanel extends StatelessWidget {
                   Text(
                     status,
                     style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      color: statusTextColor,
                       fontWeight: FontWeight.w800,
                     ),
                   ),
@@ -3285,8 +3290,8 @@ String _operationalStatusLabel(
     'arrived' =>
       tripDirection.trim().toLowerCase() == 'return' ||
               statusContext.trim().toLowerCase() == 'school'
-          ? 'At School'
-          : 'At Pickup',
+          ? 'Arrived at School'
+          : 'Arrived at Pickup',
     'departed' => 'Departed',
     'ended' => 'Ended',
     'available' => 'Available',
