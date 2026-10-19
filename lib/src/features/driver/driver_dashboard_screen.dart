@@ -55,6 +55,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   bool _isLoading = true;
   bool _isRefreshing = false;
   bool _isDepartingForBarangayRoute = false;
+  bool _isDepartingForSchool = false;
   bool _snapshotPollInFlight = false;
   bool _locationUpdatesEnabled = false;
   bool _locationUpdateInFlight = false;
@@ -70,6 +71,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   bool _returnDestinationReminderShown = false;
   final Set<int> _actionIds = <int>{};
   final Set<int> _departedReturnTripIds = <int>{};
+  final Set<int> _departedSchoolTripIds = <int>{};
   final Set<int> _shownArrivedPickupPointIds = <int>{};
   Timer? _snapshotTimer;
   StreamSubscription<Position>? _locationSubscription;
@@ -389,6 +391,52 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     } finally {
       if (mounted) {
         setState(() => _isRefreshing = false);
+      }
+    }
+  }
+
+  Future<void> _departForSchool() async {
+    final activeTrip = _dashboard?.activeTrip;
+    final activeTripId = activeTrip?.id;
+    if (activeTrip == null ||
+        activeTrip.tripDirectionValue != 'outbound' ||
+        activeTripId == null ||
+        _isDepartingForSchool ||
+        _departedSchoolTripIds.contains(activeTripId)) {
+      return;
+    }
+
+    setState(() => _isDepartingForSchool = true);
+
+    try {
+      final response = await widget.apiClient.post(
+        '/driver/trips/depart-for-school',
+        token: widget.session.token,
+      );
+
+      if (!response.isOk) {
+        if (response.message ==
+            'Departure for school has already been recorded for this morning trip.') {
+          setState(() => _departedSchoolTripIds.add(activeTripId));
+        }
+        throw DriverDashboardException(response.message);
+      }
+
+      setState(() => _departedSchoolTripIds.add(activeTripId));
+      _showMessage('Departure for school has been recorded.');
+
+      final refreshed = await _loadDashboard();
+      if (!mounted) {
+        return;
+      }
+
+      setState(() => _dashboard = refreshed);
+      _syncLocationLoopWithTrip();
+    } on DriverDashboardException catch (exception) {
+      _showMessage(exception.message);
+    } finally {
+      if (mounted) {
+        setState(() => _isDepartingForSchool = false);
       }
     }
   }
@@ -1131,9 +1179,12 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
             isBusy: _isRefreshing,
             isDepartingForBarangayRoute: _isDepartingForBarangayRoute,
             departedReturnTripIds: _departedReturnTripIds,
+            isDepartingForSchool: _isDepartingForSchool,
+            departedSchoolTripIds: _departedSchoolTripIds,
             onStartTrip: _startTrip,
             onEndTrip: _endTrip,
             onDepartForBarangayRoute: _departForBarangayRoute,
+            onDepartForSchool: _departForSchool,
             onCorrectDirection: _correctTripDirection,
           ),
           const SizedBox(height: 16),
@@ -2155,6 +2206,7 @@ class DriverTripSummary {
     required this.busName,
     required this.routeName,
     required this.departedForBarangayRoute,
+    required this.departedForSchool,
   });
 
   final int? id;
@@ -2166,6 +2218,7 @@ class DriverTripSummary {
   final String busName;
   final String routeName;
   final bool departedForBarangayRoute;
+  final bool departedForSchool;
 
   factory DriverTripSummary.fromJson(Map<String, dynamic> json) {
     return DriverTripSummary(
@@ -2181,6 +2234,7 @@ class DriverTripSummary {
           json['departed_for_barangay_route'] == true ||
           json['has_departed_for_barangay_route'] == true ||
           json['active_trip_departed_for_barangay'] == true,
+      departedForSchool: json['departed_for_school'] == true,
     );
   }
 }
@@ -2779,9 +2833,12 @@ class _TripControlCard extends StatelessWidget {
     required this.isBusy,
     required this.isDepartingForBarangayRoute,
     required this.departedReturnTripIds,
+    required this.isDepartingForSchool,
+    required this.departedSchoolTripIds,
     required this.onStartTrip,
     required this.onEndTrip,
     required this.onDepartForBarangayRoute,
+    required this.onDepartForSchool,
     required this.onCorrectDirection,
   });
 
@@ -2789,9 +2846,12 @@ class _TripControlCard extends StatelessWidget {
   final bool isBusy;
   final bool isDepartingForBarangayRoute;
   final Set<int> departedReturnTripIds;
+  final bool isDepartingForSchool;
+  final Set<int> departedSchoolTripIds;
   final VoidCallback onStartTrip;
   final VoidCallback onEndTrip;
   final VoidCallback onDepartForBarangayRoute;
+  final VoidCallback onDepartForSchool;
   final ValueChanged<String> onCorrectDirection;
 
   @override
@@ -2802,6 +2862,9 @@ class _TripControlCard extends StatelessWidget {
     final hasDepartedForBarangayRoute =
         activeTrip?.departedForBarangayRoute == true ||
         (activeTripId != null && departedReturnTripIds.contains(activeTripId));
+    final hasDepartedForSchool =
+        activeTrip?.departedForSchool == true ||
+        (activeTripId != null && departedSchoolTripIds.contains(activeTripId));
 
     return _SectionCard(
       title: 'Trip Controls',
@@ -2857,6 +2920,39 @@ class _TripControlCard extends StatelessWidget {
               const SizedBox(height: 6),
               Text(
                 'Use this when the bus actually leaves school for the barangay route.',
+                style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
+              ),
+            ],
+          ],
+          if (activeTrip.tripDirectionValue == 'outbound') ...[
+            const SizedBox(height: 8),
+            if (hasDepartedForSchool)
+              const _SuccessNotice(
+                message:
+                    'Departure for school has already been recorded for this morning trip.',
+              )
+            else ...[
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: isBusy || isDepartingForSchool
+                      ? null
+                      : onDepartForSchool,
+                  icon: isDepartingForSchool
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.school_outlined),
+                  label: Text(
+                    isDepartingForSchool ? 'Recording...' : 'Depart for School',
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Use this after pickup stops, when the bus actually leaves for school.',
                 style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
               ),
             ],

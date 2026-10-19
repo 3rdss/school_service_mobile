@@ -63,15 +63,6 @@ class _DriverQrValidationScreenState extends State<DriverQrValidationScreen> {
       return;
     }
 
-    if (token.length != 64) {
-      setState(() {
-        _errorMessage = 'QR token should be 64 characters.';
-        _preview = null;
-        _result = null;
-      });
-      return;
-    }
-
     await _pauseScanner('Scanner paused while Laravel verifies the QR.');
 
     setState(() {
@@ -302,14 +293,6 @@ class _DriverQrValidationScreenState extends State<DriverQrValidationScreen> {
   }
 
   Future<void> _boardScannedQrToken(String token) async {
-    if (token.length != 64) {
-      setState(() {
-        _errorMessage = 'QR token should be 64 characters.';
-        _scannerMessage = 'Invalid QR. You can scan again.';
-      });
-      return;
-    }
-
     await _pauseScanner('QR detected. Recording boarding...');
     setState(() {
       _isConfirming = true;
@@ -846,7 +829,7 @@ class _QrInputCard extends StatelessWidget {
               textInputAction: TextInputAction.done,
               decoration: const InputDecoration(
                 labelText: 'Student QR Token',
-                hintText: 'Paste the 64-character QR token',
+                hintText: 'Scan or enter the Student\'s current QR',
                 alignLabelWithHint: true,
               ),
             ),

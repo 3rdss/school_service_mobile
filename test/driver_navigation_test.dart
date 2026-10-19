@@ -10,6 +10,17 @@ import 'package:school_service_mobile/src/services/api_client.dart';
 import 'package:school_service_mobile/src/services/auth_session.dart';
 
 void main() {
+  test('Driver trip summary reads the outbound school departure state', () {
+    final summary = DriverTripSummary.fromJson({
+      'id': 42,
+      'trip_status': 'active',
+      'trip_direction': 'outbound',
+      'departed_for_school': true,
+    });
+
+    expect(summary.departedForSchool, isTrue);
+    expect(summary.departedForBarangayRoute, isFalse);
+  });
   const session = AuthSessionData(
     token: 'driver-token',
     payload: {
