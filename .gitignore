@@ -56,3 +56,11 @@ app.*.map.json
 /artifacts/
 *.apk
 *.aab
+
+# Local diagnostics and project-specific operational notes
+/mapslog.txt
+/tmp_fcm.out
+/tmp_login.out
+/RUN_COMMANDS.txt
+/tool/run_app.ps1
+/docs/project-context/
