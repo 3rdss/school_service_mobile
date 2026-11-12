@@ -4,7 +4,7 @@ A Flutter client for the School Service Monitoring system. It provides role-base
 
 ## Requirements
 
-- Flutter and Dart compatible with the SDK constraint in `pubspec.yaml` (Dart 3.11.1 or later)
+- Flutter SDK with Dart compatible with the `^3.11.1` constraint in `pubspec.yaml`
 - Android Studio and an Android SDK for Android development
 - Access to an authorized School Service Laravel mobile API environment
 - Local Firebase and Maps configuration for features that require those services; these credentials/configuration files are intentionally not included
@@ -24,7 +24,7 @@ The Laravel API backed by MySQL is authoritative for application writes. Firesto
 
 ## Verification status
 
-The project handoff records a successful 46-test Flutter run and analyzer check for an earlier Android release. Those results do not verify the current `pubspec.yaml` version (`1.0.7+15`), a production backend, or real-device behavior. Run `flutter analyze` and `flutter test` in your own configured development environment before relying on changes.
+For this checkout, `flutter analyze --no-pub` and `flutter test --no-pub` passed during public preparation (47 tests). This does not verify connectivity to a configured Laravel environment, Firebase/Maps integration, production signing, or real-device behavior.
 
 ## Demo and screenshots
 
