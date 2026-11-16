@@ -26,6 +26,28 @@ The Laravel API backed by MySQL is authoritative for application writes. Firesto
 
 For this checkout, `flutter analyze --no-pub` and `flutter test --no-pub` passed during public preparation (47 tests). This does not verify connectivity to a configured Laravel environment, Firebase/Maps integration, production signing, or real-device behavior.
 
-## Demo and screenshots
+## Screenshots
 
-Use only authorized demo accounts and fabricated data. Before sharing screenshots, remove or obscure names, contact details, school identifiers, QR codes, device tokens, and live locations or routes. Do not commit credentials, signing files, local Firebase/Maps configuration, production data, or release binaries.
+<table>
+  <tr>
+    <th>Super Admin Dashboard</th>
+    <th>Student Dashboard &amp; Timer</th>
+    <th>Driver Pickup Requests</th>
+  </tr>
+  <tr>
+    <td><!-- Upload image here --></td>
+    <td><!-- Upload image here --></td>
+    <td><!-- Upload image here --></td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <th>Student Live Tracking</th>
+    <th>Parent Live Tracking</th>
+  </tr>
+  <tr>
+    <td><!-- Upload image here --></td>
+    <td><!-- Upload image here --></td>
+  </tr>
+</table>
